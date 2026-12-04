@@ -32,7 +32,7 @@ import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-public class MainActivity extends Activity {
+public class ControlActivity extends Activity {
     private static final String[] GROUP_TYPES = {
             "Selector", "URLTest", "Fallback", "LoadBalance", "Relay"
     };
@@ -43,15 +43,14 @@ public class MainActivity extends Activity {
 
     private ClashClient clash;
     private ControlClient control;
+    private Profile profile;
     private boolean suppressSettings = false;
     private boolean scanStarted = false;
 
     private TextView statusText;
     private TextView latencyText;
-    private EditText controllerUrl;
-    private EditText controllerSecret;
-    private EditText leakUrl;
-    private EditText leakToken;
+    private TextView profileNameTitle;
+    private TextView profileUrlText;
     private Spinner enModeSpinner;
     private Spinner chinaSpinner;
     private Spinner dnsSpinner;
@@ -70,14 +69,22 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
+        Ui.applyInsets(this, findViewById(R.id.controlScroll));
         prefs = getSharedPreferences("openclash_link", MODE_PRIVATE);
+
+        String id = getIntent().getStringExtra("profile_id");
+        profile = ProfileStore.find(this, id);
+        if (profile == null) profile = ProfileStore.getActive(this);
+        if (profile == null) {
+            finish();
+            return;
+        }
+        ProfileStore.setActive(this, profile.id);
 
         statusText = findViewById(R.id.statusText);
         latencyText = findViewById(R.id.latencyText);
-        controllerUrl = findViewById(R.id.controllerUrl);
-        controllerSecret = findViewById(R.id.controllerSecret);
-        leakUrl = findViewById(R.id.leakUrl);
-        leakToken = findViewById(R.id.leakToken);
+        profileNameTitle = findViewById(R.id.profileNameTitle);
+        profileUrlText = findViewById(R.id.profileUrlText);
         enModeSpinner = findViewById(R.id.enModeSpinner);
         chinaSpinner = findViewById(R.id.chinaSpinner);
         dnsSpinner = findViewById(R.id.dnsSpinner);
@@ -89,14 +96,22 @@ public class MainActivity extends Activity {
         dnsText = findViewById(R.id.dnsText);
         groupsContainer = findViewById(R.id.groupsContainer);
 
+        profileNameTitle.setText(profile.name);
+        profileUrlText.setText(profile.controllerUrl);
+        findViewById(R.id.backButton).setOnClickListener(v -> finish());
         setupSpinners();
-        loadPrefs();
+        Ui.secondary(findViewById(R.id.modeRule));
+        Ui.secondary(findViewById(R.id.modeGlobal));
+        Ui.secondary(findViewById(R.id.modeDirect));
+        Ui.secondary(findViewById(R.id.scanButton));
+        Ui.secondary(findViewById(R.id.refreshButton));
+        Ui.secondary(findViewById(R.id.checkButton));
+        Ui.secondary(findViewById(R.id.allowButton));
+        Ui.secondary(findViewById(R.id.blockButton));
         bindActions();
+        notifySwitch.setChecked(prefs.getBoolean("notify", false));
 
-        // On launch, restore the saved controller and start the one-shot latency scan.
-        if (!controllerUrl.getText().toString().trim().isEmpty()) {
-            connect();
-        }
+        connect();
         if (notifySwitch.isChecked()) {
             requestNotificationPermission();
             startForegroundService(new Intent(this, LinkService.class));
@@ -116,17 +131,7 @@ public class MainActivity extends Activity {
         spinner.setAdapter(adapter);
     }
 
-    private void loadPrefs() {
-        controllerUrl.setText(prefs.getString("controller_url", "http://192.168.100.1:9090"));
-        controllerSecret.setText(prefs.getString("controller_secret", ""));
-        leakUrl.setText(prefs.getString("leak_url", ""));
-        leakToken.setText(prefs.getString("leak_token", ""));
-        notifySwitch.setChecked(prefs.getBoolean("notify", false));
-    }
-
     private void bindActions() {
-        findViewById(R.id.saveButton).setOnClickListener(v -> savePrefs());
-        findViewById(R.id.connectButton).setOnClickListener(v -> connect());
         findViewById(R.id.scanButton).setOnClickListener(v -> startScan());
         findViewById(R.id.refreshButton).setOnClickListener(v -> connect());
         findViewById(R.id.modeRule).setOnClickListener(v -> applyMode("rule"));
@@ -179,32 +184,11 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void savePrefs() {
-        prefs.edit()
-                .putString("controller_url", controllerUrl.getText().toString().trim())
-                .putString("controller_secret", controllerSecret.getText().toString().trim())
-                .putString("leak_url", leakUrl.getText().toString().trim())
-                .putString("leak_token", leakToken.getText().toString().trim())
-                .putBoolean("notify", notifySwitch.isChecked())
-                .apply();
-        statusText.setText("已保存");
-    }
-
     private void connect() {
-        savePrefs();
-        String cUrl = controllerUrl.getText().toString().trim();
-        String cSecret = controllerSecret.getText().toString().trim();
-        String lUrl = leakUrl.getText().toString().trim();
-        if (lUrl.isEmpty()) {
-            lUrl = ControlClient.deriveFromController(cUrl);
-            leakUrl.setText(lUrl);
-            prefs.edit().putString("leak_url", lUrl).apply();
-        }
-        clash = new ClashClient(cUrl, cSecret);
-        control = new ControlClient(lUrl, leakToken.getText().toString().trim());
+        clash = new ClashClient(profile.controllerUrl, profile.controllerSecret);
+        control = new ControlClient(profile.controlUrl, profile.controlToken);
         setBusy(true, "连接中…");
 
-        final String controlUrl = lUrl;
         executor.execute(() -> {
             try {
                 JSONObject configs = clash.configs();
@@ -212,6 +196,7 @@ public class MainActivity extends Activity {
                 String mode = configs.optString("mode", "rule");
                 main.post(() -> {
                     setBusy(false, "已连接 · 模式 " + mode);
+                    highlightMode(mode);
                     renderGroups(proxies);
                     if (!scanStarted) {
                         scanStarted = true;
@@ -225,6 +210,7 @@ public class MainActivity extends Activity {
                     } catch (Exception ignored) {
                     }
                 }
+                main.post(() -> ProfileStore.touch(this, profile));
             } catch (Exception e) {
                 main.post(() -> setBusy(false, "连接失败：" + e.getMessage()));
             }
@@ -233,7 +219,6 @@ public class MainActivity extends Activity {
 
     private void setBusy(boolean busy, String text) {
         statusText.setText(text);
-        findViewById(R.id.connectButton).setEnabled(!busy);
         findViewById(R.id.refreshButton).setEnabled(!busy);
     }
 
@@ -274,7 +259,8 @@ public class MainActivity extends Activity {
     private View buildGroupView(JSONObject group, JSONArray all) {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(rounded(Color.parseColor("#141A22")));
+        card.setBackground(Ui.card(this));
+        card.setPadding(dp(12), dp(10), dp(12), dp(10));
         LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         cardParams.topMargin = dp(12);
@@ -376,6 +362,19 @@ public class MainActivity extends Activity {
         });
     }
 
+    private void highlightMode(String mode) {
+        Button rule = findViewById(R.id.modeRule);
+        Button global = findViewById(R.id.modeGlobal);
+        Button direct = findViewById(R.id.modeDirect);
+        for (Button b : new Button[]{rule, global, direct}) {
+            boolean selected = (b == rule && "rule".equals(mode))
+                    || (b == global && "global".equals(mode))
+                    || (b == direct && "direct".equals(mode));
+            b.setBackgroundResource(selected ? R.drawable.bg_segment_selected : R.drawable.bg_segment);
+            b.setTextColor(selected ? Color.WHITE : Color.parseColor("#E8EEF6"));
+        }
+    }
+
     private void applyMode(String mode) {
         if (control == null || !control.isConfigured()) {
             statusText.setText("请先配置 LeakGuard 控制端（8081）");
@@ -465,8 +464,19 @@ public class MainActivity extends Activity {
         streamCheck.setChecked("1".equals(stream));
         suppressSettings = false;
 
+        String proxyMode = s.optString("proxy_mode", "");
+        if (!proxyMode.isEmpty()) highlightMode(proxyMode);
         String state = s.optString("leak_state", "未配置");
         leakStatus.setText("状态：" + state);
+        if ("OK".equalsIgnoreCase(state) || "ALLOWED".equalsIgnoreCase(state)) {
+            leakStatus.setTextColor(Color.parseColor("#35D07F"));
+        } else if ("LEAK".equalsIgnoreCase(state) || "SUSPECT".equalsIgnoreCase(state)) {
+            leakStatus.setTextColor(Color.parseColor("#F2B84B"));
+        } else if ("BLOCKED".equalsIgnoreCase(state)) {
+            leakStatus.setTextColor(Color.parseColor("#FF5D5D"));
+        } else {
+            leakStatus.setTextColor(Color.parseColor("#E8EEF6"));
+        }
         ipText.setText("IP: " + s.optString("egress_ip", "—") + "  " + s.optString("egress_loc", ""));
         dnsText.setText("DNS: " + s.optString("dns_geo", "—") + "  " + s.optString("dns_ip", ""));
     }

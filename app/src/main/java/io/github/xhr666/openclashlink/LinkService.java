@@ -89,7 +89,17 @@ public class LinkService extends Service {
             String ip = status.optString("egress_ip", "—");
             String loc = status.optString("egress_loc", "—");
             String dns = status.optString("dns_geo", "—");
-            if (blocked || "BLOCKED".equalsIgnoreCase(state)) {
+            double routerRx = status.optDouble("rx_bps", -1);
+            double routerTx = status.optDouble("tx_bps", -1);
+            if (routerRx >= 0 && routerTx >= 0) {
+                downRate = routerRx;
+                upRate = routerTx;
+            }
+            boolean hasEvidence = !"".equals(ip) && !"—".equals(ip) && !"".equals(dns) && !"—".equals(dns);
+            if (!hasEvidence && !blocked) {
+                title = "OpenClash Link · LeakGuard 数据不足";
+                text = "守护进程未运行或尚未完成检测";
+            } else if (blocked || "BLOCKED".equalsIgnoreCase(state)) {
                 title = "OpenClash Link · 已断开";
                 text = "正在重新检测 · IP " + ip + " · DNS " + dns;
                 hasAction = true;

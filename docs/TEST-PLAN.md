@@ -1,0 +1,43 @@
+# Test plan and verification status
+
+Status: implementation complete for the MVP; **device/router tests are not
+run yet**. The user explicitly requires a confirmation step before any live
+test.
+
+## Unit / build checks (run)
+
+```sh
+source /opt/android-env.sh
+gradle :app:testDebugUnitTest
+gradle :app:assembleDebug
+gradle :app:assembleRelease
+```
+
+Current result: unit tests 3/3 pass; debug and signed release APKs build.
+The release APK signature is verified with `apksigner verify --print-certs`.
+
+## Manual tests (NOT RUN, require user confirmation)
+
+1. Install the signed APK on the Android 16 phone.
+2. Enter controller URL/secret and the LeakGuard token; connect.
+3. Launch scan: every unique selectable node must receive a latency; the
+   selected node must not change. Verify by reading the current node before
+   and after.
+4. Switch a node; verify the group `now` equals the chosen node.
+5. Change Rule/Global/Direct; verify UCI and core mode agree.
+6. Toggle each quick setting; verify the UCI value and that OpenClash comes
+   back.
+7. Start the notification; verify up/down speed and status update.
+8. Router dry-run (`DRY_RUN=1`): verify state JSON, no nft table is created.
+9. With explicit approval, live test: force a mismatch, verify the grace
+   countdown, automatic nft block, notification action, allow/restore, and
+   rollback.
+
+## Failure / mutation cases to verify during step 9
+
+- Mismatch oracle forced → state must become LEAK after 2 samples.
+- No user action → BLOCKED after grace; LAN client loses WAN.
+- Allow action → nft table removed; traffic resumes.
+- Manual block → nft table present even in OK state.
+- Controller down → app shows connection error, does not claim "safe".
+- Router daemon stopped → app must not claim LeakGuard is active.

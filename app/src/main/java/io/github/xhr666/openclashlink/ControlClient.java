@@ -1,0 +1,84 @@
+package io.github.xhr666.openclashlink;
+
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+
+public class ControlClient {
+    private final String baseUrl;
+    private final String token;
+
+    public ControlClient(String baseUrl, String token) {
+        String base = baseUrl == null ? "" : baseUrl.trim();
+        while (base.endsWith("/")) base = base.substring(0, base.length() - 1);
+        this.baseUrl = base;
+        this.token = token == null ? "" : token.trim();
+    }
+
+    public boolean isConfigured() {
+        return !baseUrl.isEmpty() && !token.isEmpty();
+    }
+
+    public static String deriveFromController(String controllerUrl) {
+        try {
+            URL url = new URL(controllerUrl);
+            return url.getProtocol() + "://" + url.getHost() + ":8081/cgi-bin/oc";
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private JSONObject get(String action) throws Exception {
+        return get(action, null, null);
+    }
+
+    private JSONObject get(String action, String key, String value) throws Exception {
+        if (!isConfigured()) throw new IllegalStateException("LeakGuard 控制端未配置");
+        StringBuilder url = new StringBuilder(baseUrl)
+                .append("?t=").append(URLEncoder.encode(token, "UTF-8"))
+                .append("&action=").append(URLEncoder.encode(action, "UTF-8"));
+        if (key != null) url.append("&key=").append(URLEncoder.encode(key, "UTF-8"));
+        if (value != null) url.append("&value=").append(URLEncoder.encode(value, "UTF-8"));
+        HttpURLConnection conn = (HttpURLConnection) new URL(url.toString()).openConnection();
+        conn.setConnectTimeout(8000);
+        conn.setReadTimeout(30000);
+        conn.setRequestProperty("Accept", "application/json");
+        int code = conn.getResponseCode();
+        InputStream input = code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream();
+        StringBuilder sb = new StringBuilder();
+        if (input != null) {
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) sb.append(line).append('\n');
+            }
+        }
+        if (code < 200 || code >= 300) throw new IllegalStateException("HTTP " + code + ": " + sb);
+        JSONObject obj = new JSONObject(sb.toString());
+        if (!obj.optBoolean("ok", false)) {
+            throw new IllegalStateException(obj.optString("error", "控制端返回错误"));
+        }
+        return obj;
+    }
+
+    public JSONObject status() throws Exception {
+        return get("status");
+    }
+
+    public JSONObject check() throws Exception {
+        return get("check");
+    }
+
+    public JSONObject set(String key, String value) throws Exception {
+        return get("set", key, value);
+    }
+
+    public JSONObject action(String action) throws Exception {
+        return get(action);
+    }
+}

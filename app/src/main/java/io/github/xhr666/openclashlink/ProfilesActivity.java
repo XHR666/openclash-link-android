@@ -174,25 +174,27 @@ public class ProfilesActivity extends Activity {
         final TextView status = card.findViewWithTag("status");
         if (status == null) return;
         executor.execute(() -> {
-            boolean clashOk = false;
-            boolean controlOk = false;
-            try {
-                new ClashClient(p.controllerUrl, p.controllerSecret).configs();
-                clashOk = true;
-            } catch (Exception ignored) {
+            boolean reachable = false;
+            // Do not let a single transient timeout turn a working device into
+            // "unreachable"; retry once before publishing the result.
+            for (int attempt = 0; attempt < 2 && !reachable; attempt++) {
+                try {
+                    new ClashClient(p.controllerUrl, p.controllerSecret).configs();
+                    reachable = true;
+                } catch (Exception ignored) {
+                    try {
+                        Thread.sleep(350);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
             }
-            try {
-                new ControlClient(p.controlUrl, p.controlToken).status();
-                controlOk = true;
-            } catch (Exception ignored) {
-            }
-            final boolean c = clashOk;
-            final boolean l = controlOk;
+            final boolean ok = reachable;
             main.post(() -> {
                 if (gen != generation) return;
-                String state = c && l ? "可达" : (!c ? "暂不可达" : "控制器可达 · LeakGuard 不可达");
-                int color = c && l ? Color.parseColor("#35D07F")
-                        : (c ? Color.parseColor("#F2B84B") : Color.parseColor("#5B6B7D"));
+                String state = ok ? "可达" : "未响应 · 点进去重试";
+                int color = ok ? Color.parseColor("#35D07F") : Color.parseColor("#5B6B7D");
                 status.setText("●  " + state + " · 最近连接：" + lastSeen(p.lastConnected));
                 status.setTextColor(color);
             });

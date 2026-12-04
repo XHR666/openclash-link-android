@@ -5,8 +5,8 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
-import android.graphics.drawable.Icon;
 import android.content.Intent;
+import android.graphics.drawable.Icon;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.SystemClock;
@@ -19,10 +19,9 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 public class LinkService extends Service {
-    private static final String CHANNEL_ID = "openclash_link_status";
-    private static final String ALERT_CHANNEL_ID = "openclash_link_alert";
-    private static final int ALERT_ID = 1002;
+    private static final String CHANNEL_ID = "openclash_link_status_v2";
     private static final int NOTIFICATION_ID = 1001;
+    private static final int LEGACY_ALERT_ID = 1002;
     private ScheduledExecutorService scheduler;
 
     private double lastDown = -1;
@@ -34,9 +33,11 @@ public class LinkService extends Service {
     public void onCreate() {
         super.onCreate();
         createChannel();
-        startForegroundCompat(buildNotification(CHANNEL_ID, "正在连接…", "OpenClash Link", false));
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        if (manager != null) manager.cancel(LEGACY_ALERT_ID);
+        startForegroundCompat(buildNotification("正在获取状态…", "OpenClash Link", false, false));
         scheduler = Executors.newSingleThreadScheduledExecutor();
-        scheduler.scheduleWithFixedDelay(this::tick, 0, 3, TimeUnit.SECONDS);
+        scheduler.scheduleWithFixedDelay(this::tick, 0, 2, TimeUnit.SECONDS);
     }
 
     private void tick() {
@@ -44,10 +45,10 @@ public class LinkService extends Service {
         String title = "OpenClash Link · 未添加设备";
         String text = "打开 App 添加路由器";
         boolean hasAction = false;
+        boolean alert = false;
+
         if (profile == null) {
-            NotificationManager manager = getSystemService(NotificationManager.class);
-            if (manager != null) manager.notify(NOTIFICATION_ID,
-                    buildNotification(CHANNEL_ID, text, title, false));
+            notifyOne(title, text, false, false);
             return;
         }
 
@@ -82,59 +83,76 @@ public class LinkService extends Service {
             }
         }
 
+        String state = "";
+        boolean dryRun = false;
+        boolean direct = false;
+        String ip = "";
+        String loc = "";
+        String dns = "";
         if (status != null) {
-            String state = status.optString("leak_state", "OK");
+            state = status.optString("leak_state", "OK");
+            direct = "direct".equals(status.optString("proxy_mode", ""))
+                    || status.optBoolean("direct", false);
             boolean blocked = status.optBoolean("blocked", false);
-            boolean dryRun = status.optBoolean("dry_run", false);
-            String ip = status.optString("egress_ip", "—");
-            String loc = status.optString("egress_loc", "—");
-            String dns = status.optString("dns_geo", "—");
+            dryRun = status.optBoolean("dry_run", false);
+            ip = status.optString("egress_ip", "—");
+            loc = status.optString("egress_loc", "—");
+            dns = status.optString("dns_geo", "—");
             double routerRx = status.optDouble("rx_bps", -1);
             double routerTx = status.optDouble("tx_bps", -1);
-            if (routerRx >= 0 && routerTx >= 0) {
+            // Router counters update only every CHECK_INTERVAL; prefer the
+            // controller's live connection totals and use router values only
+            // as a fallback.
+            if (downRate < 0 && routerRx >= 0 && routerTx >= 0) {
                 downRate = routerRx;
                 upRate = routerTx;
             }
-            boolean hasEvidence = !"".equals(ip) && !"—".equals(ip) && !"".equals(dns) && !"—".equals(dns);
-            if (!hasEvidence && !blocked) {
-                title = "OpenClash Link · LeakGuard 数据不足";
-                text = "守护进程未运行或尚未完成检测";
+            boolean hasEvidence = !"".equals(ip) && !"—".equals(ip)
+                    && !"".equals(dns) && !"—".equals(dns);
+            if (direct) {
+                title = "OpenClash Link · 直连模式";
+                text = "未使用代理，便于配置路由器";
+                hasAction = false;
+            } else if (!hasEvidence && !blocked) {
+                title = "OpenClash Link · 状态获取中";
+                text = "LeakGuard 尚未完成首次检测";
             } else if (blocked || "BLOCKED".equalsIgnoreCase(state)) {
                 boolean recoverable = status.optBoolean("recoverable", false);
                 title = recoverable ? "OpenClash Link · 已恢复一致" : "OpenClash Link · 已断开";
                 text = recoverable ? "网络仍断开；点继续使用恢复" : "正在重新检测 · IP " + ip + " · DNS " + dns;
                 hasAction = true;
-            } else if ("LEAK".equalsIgnoreCase(state) || "SUSPECT".equalsIgnoreCase(state)) {
+                alert = true;
+            } else if ("LEAK".equalsIgnoreCase(state) || "SUSPECT".equalsIgnoreCase(state)
+                    || "NO_PROXY".equalsIgnoreCase(state)) {
                 title = "OpenClash Link · 检测到不一致";
                 text = "IP " + ip + " (" + loc + ") · DNS " + dns + (dryRun ? " · DRY-RUN" : "");
                 hasAction = true;
+                alert = true;
+            } else if (!"OK".equalsIgnoreCase(state) && !"ALLOWED".equalsIgnoreCase(state)) {
+                title = "OpenClash Link · " + state;
+                text = "IP " + ip + " (" + loc + ") · DNS " + dns;
             } else {
                 title = "OpenClash Link · 正常";
                 text = "IP " + ip + " (" + loc + ") · DNS " + dns;
             }
         } else if (clash.isConfigured()) {
             title = "OpenClash Link · 控制器已连接";
-            text = "LeakGuard 未配置";
+            text = "LeakGuard 控制端不可用";
         }
 
         if (downRate >= 0) {
             text = "↓ " + formatRate(downRate) + "  ↑ " + formatRate(upRate) + " · " + text;
         }
 
-        Notification notification = buildNotification(CHANNEL_ID, text, title, hasAction);
+        boolean newAlert = alert && !state.equals(lastAlertState);
+        lastAlertState = alert ? state : "";
+        notifyOne(title, text, hasAction, newAlert);
+    }
+
+    private void notifyOne(String title, String text, boolean actions, boolean alert) {
+        Notification notification = buildNotification(text, title, actions, alert);
         NotificationManager manager = getSystemService(NotificationManager.class);
         if (manager != null) manager.notify(NOTIFICATION_ID, notification);
-
-        String state = status != null ? status.optString("leak_state", "") : "";
-        boolean alert = "LEAK".equalsIgnoreCase(state) || "SUSPECT".equalsIgnoreCase(state) || "BLOCKED".equalsIgnoreCase(state);
-        if (alert && !state.equals(lastAlertState)) {
-            lastAlertState = state;
-            Notification alertNotification = buildNotification(ALERT_CHANNEL_ID, text, title, true);
-            if (manager != null) manager.notify(ALERT_ID, alertNotification);
-        } else if (!alert && !lastAlertState.isEmpty()) {
-            lastAlertState = "";
-            if (manager != null) manager.cancel(ALERT_ID);
-        }
     }
 
     private static String formatRate(double bytesPerSecond) {
@@ -143,17 +161,19 @@ public class LinkService extends Service {
         return String.format(Locale.US, "%.2f MB/s", bytesPerSecond / 1024 / 1024);
     }
 
-    private Notification buildNotification(String channel, String text, String title, boolean actions) {
-        Notification.Builder builder = new Notification.Builder(this, channel)
+    private Notification buildNotification(String text, String title, boolean actions, boolean alert) {
+        Intent open = new Intent(this, ControlActivity.class);
+        open.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        Notification.Builder builder = new Notification.Builder(this, CHANNEL_ID)
                 .setContentTitle(title)
                 .setContentText(text)
                 .setStyle(new Notification.BigTextStyle().bigText(text))
                 .setSmallIcon(R.drawable.ic_stat_link)
-                .setContentIntent(PendingIntent.getActivity(this, 0,
-                        new Intent(this, ControlActivity.class),
+                .setContentIntent(PendingIntent.getActivity(this, 0, open,
                         PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE))
                 .setOngoing(true)
                 .setOnlyAlertOnce(true);
+        if (!alert) builder.setSound(null).setVibrate(null);
         if (actions) {
             builder.addAction(new Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_stat_link), "继续使用",
                     actionPendingIntent("ALLOW", 1)).build());
@@ -191,16 +211,9 @@ public class LinkService extends Service {
         NotificationChannel channel = new NotificationChannel(
                 CHANNEL_ID,
                 getString(R.string.notification_channel_name),
-                NotificationManager.IMPORTANCE_LOW);
+                NotificationManager.IMPORTANCE_HIGH);
         channel.setDescription(getString(R.string.notification_channel_desc));
         manager.createNotificationChannel(channel);
-
-        NotificationChannel alert = new NotificationChannel(
-                ALERT_CHANNEL_ID,
-                "泄漏警报",
-                NotificationManager.IMPORTANCE_HIGH);
-        alert.setDescription("IP/DNS 不一致或已断开网络");
-        manager.createNotificationChannel(alert);
     }
 
     @Override

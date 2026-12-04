@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.1.1 — stability fixes
+
+- Single-top control activity and notification intents prevent duplicate screens.
+- One notification channel/id; removed the second silent/alert notification pair.
+- Faster notification speed updates, preferring live controller counters.
+- Device reachability retries; status is advisory and never blocks opening.
+- Loading state hides unloaded mode/settings/LeakGuard values.
+- Global direct-mode switch; direct mode is shown explicitly.
+- LeakGuard marks China egress while a proxy is enabled as a proxy failure.
+- Mode refresh no longer posts settings back to the router.
+
 ## 1.1.0 — device-list UI and safe add flow
 
 - New launch screen: paired devices, status probe, last-connected time.

@@ -85,6 +85,7 @@ public class LinkService extends Service {
         if (status != null) {
             String state = status.optString("leak_state", "OK");
             boolean blocked = status.optBoolean("blocked", false);
+            boolean dryRun = status.optBoolean("dry_run", false);
             String ip = status.optString("egress_ip", "—");
             String loc = status.optString("egress_loc", "—");
             String dns = status.optString("dns_geo", "—");
@@ -105,7 +106,7 @@ public class LinkService extends Service {
                 hasAction = true;
             } else if ("LEAK".equalsIgnoreCase(state) || "SUSPECT".equalsIgnoreCase(state)) {
                 title = "OpenClash Link · 检测到不一致";
-                text = "IP " + ip + " (" + loc + ") · DNS " + dns;
+                text = "IP " + ip + " (" + loc + ") · DNS " + dns + (dryRun ? " · DRY-RUN" : "");
                 hasAction = true;
             } else {
                 title = "OpenClash Link · 正常";

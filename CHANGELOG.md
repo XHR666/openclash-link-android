@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.2 — true direct mode
+
+- Direct mode now stops OpenClash instead of only changing UCI proxy_mode,
+  so the core cannot keep proxying. Exiting direct restores the saved mode.
+- Direct mode removes any LeakGuard block before stopping the proxy.
+
 ## 1.1.1 — stability fixes
 
 - Single-top control activity and notification intents prevent duplicate screens.

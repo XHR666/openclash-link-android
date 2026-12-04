@@ -58,8 +58,14 @@ case "$action" in
     dns=$(uci_get openclash.config.enable_redirect_dns)
     st=$(uci_get openclash.config.stream_auto_select)
     cm=$(core_mode)
-    printf '{"ok":true,"proxy_mode":"%s","core_mode":"%s","en_mode":"%s","operation_mode":"%s","china_ip_route":"%s","sniffer":"%s","dns_proxy":"%s","stream":"%s",%s}\n' \
-      "$pm" "$cm" "$em" "$om" "$cn" "$sn" "$dns" "$st" "$(leak_status_json)"
+    direct=false
+    if [ -f /tmp/oc-direct.active ]; then
+      direct=true
+      pm=direct
+      cm=stopped
+    fi
+    printf '{"ok":true,"proxy_mode":"%s","core_mode":"%s","en_mode":"%s","operation_mode":"%s","china_ip_route":"%s","sniffer":"%s","dns_proxy":"%s","stream":"%s","direct":%s,%s}\n' \
+      "$pm" "$cm" "$em" "$om" "$cn" "$sn" "$dns" "$st" "$direct" "$(leak_status_json)"
     ;;
   check)
     "$LEAKGUARD_BIN" check >/dev/null 2>&1 || true
@@ -75,6 +81,36 @@ case "$action" in
   block)
     "$LEAKGUARD_BIN" block >/dev/null 2>&1 || true
     printf '{"ok":true,"action":"block"}\n'
+    ;;
+  direct_on)
+    mkdir -p /tmp/oc-direct
+    uci_get openclash.config.proxy_mode > /tmp/oc-direct/proxy_mode
+    uci_get openclash.config.en_mode > /tmp/oc-direct/en_mode
+    uci_get openclash.config.operation_mode > /tmp/oc-direct/operation_mode
+    touch /tmp/oc-direct.active
+    uci set openclash.config.proxy_mode=direct
+    uci commit openclash
+    /usr/sbin/leakguard direct 1 >/dev/null 2>&1 || true
+    /etc/init.d/openclash stop >/dev/null 2>&1 || true
+    printf '{"ok":true,"action":"direct_on"}\n'
+    ;;
+  direct_off)
+    if [ -f /tmp/oc-direct/proxy_mode ]; then
+      uci set openclash.config.proxy_mode="$(cat /tmp/oc-direct/proxy_mode)"
+    else
+      uci set openclash.config.proxy_mode=rule
+    fi
+    if [ -f /tmp/oc-direct/en_mode ]; then
+      uci set openclash.config.en_mode="$(cat /tmp/oc-direct/en_mode)"
+    fi
+    if [ -f /tmp/oc-direct/operation_mode ]; then
+      uci set openclash.config.operation_mode="$(cat /tmp/oc-direct/operation_mode)"
+    fi
+    uci commit openclash
+    rm -f /tmp/oc-direct.active
+    /usr/sbin/leakguard direct 0 >/dev/null 2>&1 || true
+    /etc/init.d/openclash start >/dev/null 2>&1 || true
+    printf '{"ok":true,"action":"direct_off"}\n'
     ;;
   set)
     case "$key" in

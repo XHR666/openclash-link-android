@@ -85,7 +85,7 @@ do_check() {
   ip=""; loc=""; resolver=""; dns_ip=""; dns_geo=""; dns_cc=""; mismatch=0
   PROXY_MODE=$(uci -q get openclash.config.proxy_mode 2>/dev/null || echo unknown)
 
-  if [ "$PROXY_MODE" = "direct" ]; then
+  if [ -f /tmp/oc-direct.active ] || [ "$PROXY_MODE" = "direct" ]; then
     remove_block
     write_int_file 0 "$BLOCKED_FILE"
     write_int_file 0 "$COUNT_FILE"
@@ -199,6 +199,13 @@ case "$1" in
     log "manual block"
     do_check
     echo '{"ok":true,"action":"block"}'
+    ;;
+  direct)
+    case "$2" in
+      1) touch /tmp/oc-direct.active; rm -f "$BLOCKED_FILE" "$COUNT_FILE" "$MATCH_FILE"; remove_block; log "direct mode on";;
+      0) rm -f /tmp/oc-direct.active; log "direct mode off";;
+      *) echo "usage: $0 direct {0|1}" >&2; exit 1;;
+    esac
     ;;
   start)
     mkdir -p "$STATE_DIR"

@@ -218,7 +218,9 @@ public class ControlActivity extends Activity {
                 }
             }
             final JSONObject initialStatus = status;
-            boolean direct = status != null && "direct".equals(status.optString("proxy_mode", ""));
+            boolean direct = status != null
+                    && (status.optBoolean("direct", false)
+                    || "direct".equals(status.optString("proxy_mode", "")));
             if (direct) {
                 main.post(() -> {
                     applyStatusToUi(initialStatus);
@@ -454,30 +456,16 @@ public class ControlActivity extends Activity {
         executor.execute(() -> {
             String error = null;
             try {
-                if (enable) {
-                    JSONObject current = control.status();
-                    String nowMode = current.optString("proxy_mode", "rule");
-                    if (!"direct".equals(nowMode)) {
-                        prefs.edit().putString("prev_mode_" + profile.id, nowMode).apply();
-                    }
-                    control.set("proxy_mode", "direct");
-                    // If LeakGuard had blocked the LAN, direct mode must lift the block.
-                    try {
-                        control.action("allow");
-                    } catch (Exception ignored) {
-                    }
-                } else {
-                    String previous = prefs.getString("prev_mode_" + profile.id, "rule");
-                    if ("direct".equals(previous)) previous = "rule";
-                    control.set("proxy_mode", previous);
-                }
+                // Real direct mode stops OpenClash, so no proxy core is left
+                // running. The control endpoint (uhttpd 8081) stays up.
+                control.action(enable ? "direct_on" : "direct_off");
                 boolean confirmed = false;
                 for (int i = 0; i < 35; i++) {
                     try {
                         JSONObject s = control.status();
-                        String expected = enable ? "direct"
-                                : prefs.getString("prev_mode_" + profile.id, "rule");
-                        if (expected.equals(s.optString("proxy_mode"))) {
+                        boolean isDirect = s.optBoolean("direct", false);
+                        String core = s.optString("core_mode", "");
+                        if (enable ? isDirect : (!isDirect && !"stopped".equals(core))) {
                             confirmed = true;
                             break;
                         }
@@ -505,6 +493,7 @@ public class ControlActivity extends Activity {
             });
         });
     }
+
 
     private void applyMode(String mode) {
         if (control == null || !control.isConfigured()) {
@@ -586,7 +575,7 @@ public class ControlActivity extends Activity {
 
     private void applyStatusToUi(JSONObject s) {
         String proxyMode = s.optString("proxy_mode", "");
-        boolean direct = "direct".equals(proxyMode);
+        boolean direct = "direct".equals(proxyMode) || s.optBoolean("direct", false);
         suppressDirect = true;
         directSwitch.setChecked(direct);
         suppressDirect = false;

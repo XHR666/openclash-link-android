@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">OpenClash Link</string>
+    <string name="notification_channel_name">OpenClash Link</string>
+    <string name="notification_channel_desc">网络状态与泄漏防护</string>
+    <string name="notification_title">OpenClash Link</string>
+
+    <string-array name="en_mode_labels">
+        <item>增强 (Redir-Host)</item>
+        <item>增强 + TUN</item>
+        <item>增强 + 混合</item>
+        <item>Fake-IP</item>
+        <item>Fake-IP + TUN</item>
+        <item>Fake-IP + 混合</item>
+    </string-array>
+    <string-array name="en_mode_values">
+        <item>redir-host</item>
+        <item>redir-host-tun</item>
+        <item>redir-host-mix</item>
+        <item>fake-ip</item>
+        <item>fake-ip-tun</item>
+        <item>fake-ip-mix</item>
+    </string-array>
+    <string-array name="china_labels">
+        <item>关闭</item>
+        <item>绕过中国大陆</item>
+        <item>绕过海外</item>
+    </string-array>
+    <string-array name="china_values">
+        <item>0</item>
+        <item>1</item>
+        <item>2</item>
+    </string-array>
+    <string-array name="dns_labels">
+        <item>关闭</item>
+        <item>Dnsmasq 重定向</item>
+        <item>防火墙重定向</item>
+    </string-array>
+    <string-array name="dns_values">
+        <item>0</item>
+        <item>1</item>
+        <item>2</item>
+    </string-array>
+</resources>

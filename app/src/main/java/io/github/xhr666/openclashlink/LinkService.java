@@ -100,8 +100,9 @@ public class LinkService extends Service {
                 title = "OpenClash Link · LeakGuard 数据不足";
                 text = "守护进程未运行或尚未完成检测";
             } else if (blocked || "BLOCKED".equalsIgnoreCase(state)) {
-                title = "OpenClash Link · 已断开";
-                text = "正在重新检测 · IP " + ip + " · DNS " + dns;
+                boolean recoverable = status.optBoolean("recoverable", false);
+                title = recoverable ? "OpenClash Link · 已恢复一致" : "OpenClash Link · 已断开";
+                text = recoverable ? "网络仍断开；点继续使用恢复" : "正在重新检测 · IP " + ip + " · DNS " + dns;
                 hasAction = true;
             } else if ("LEAK".equalsIgnoreCase(state) || "SUSPECT".equalsIgnoreCase(state)) {
                 title = "OpenClash Link · 检测到不一致";

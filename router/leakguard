@@ -2,13 +2,14 @@
 # LeakGuard: periodic egress IP / DNS consistency check with LAN-wide fail-closed.
 # Dry-run and live modes. This file is deployed by the user's explicit approval.
 
-CONF=/etc/leakguard.conf
+CONF=${LEAKGUARD_CONF:-/etc/leakguard.conf}
 [ -f "$CONF" ] && . "$CONF"
 
-STATE_DIR=/tmp/leakguard
+STATE_DIR=${LEAKGUARD_STATE_DIR:-/tmp/leakguard}
 PID_FILE="$STATE_DIR/pid"
 STATUS_FILE="$STATE_DIR/status.json"
 COUNT_FILE="$STATE_DIR/mismatch_count"
+MATCH_FILE="$STATE_DIR/match_count"
 LEAK_SINCE_FILE="$STATE_DIR/leak_since"
 ALLOWED_UNTIL_FILE="$STATE_DIR/allowed_until"
 BLOCKED_FILE="$STATE_DIR/blocked"
@@ -20,7 +21,7 @@ DNS_PORT=${DNS_PORT:-5353}
 CHECK_INTERVAL=${CHECK_INTERVAL:-10}
 GRACE_SECONDS=${GRACE_SECONDS:-30}
 ALLOW_SECONDS=${ALLOW_SECONDS:-600}
-DRY_RUN=${DRY_RUN:-0}
+DRY_RUN=${DRY_RUN:-1}
 
 mkdir -p "$STATE_DIR"
 
@@ -74,7 +75,7 @@ write_status() {
   speeds=$(speed_json)
   rx=${speeds% *}; tx=${speeds#* }
   cat > "$STATUS_FILE" <<EOF
-{"ok":true,"leak_state":"$state","blocked":$blocked,"recoverable":$recoverable,"egress_ip":"$ip","egress_loc":"$loc","dns_ip":"$dns_ip","dns_geo":"$dns_geo","mismatch":$mismatch,"mismatch_count":$count,"rx_bps":$rx,"tx_bps":$tx,"ts":$(now)}
+{"ok":true,"leak_state":"$state","blocked":$blocked,"recoverable":$recoverable,"dry_run":$([ "$DRY_RUN" = "1" ] && echo true || echo false),"egress_ip":"$ip","egress_loc":"$loc","dns_ip":"$dns_ip","dns_geo":"$dns_geo","mismatch":$mismatch,"mismatch_count":$count,"rx_bps":$rx,"tx_bps":$tx,"ts":$(now)}
 EOF
 }
 
@@ -109,14 +110,18 @@ do_check() {
   fi
 
   count=$(read_int_file "$COUNT_FILE")
+  match_count=$(read_int_file "$MATCH_FILE")
   if [ "$mismatch" = "1" ]; then
     count=$((count + 1))
+    match_count=0
     if [ "$count" -eq 1 ]; then write_int_file "$(now)" "$LEAK_SINCE_FILE"; fi
   else
     count=0
+    match_count=$((match_count + 1))
     rm -f "$LEAK_SINCE_FILE"
   fi
   write_int_file "$count" "$COUNT_FILE"
+  write_int_file "$match_count" "$MATCH_FILE"
 
   allowed_until=$(read_int_file "$ALLOWED_UNTIL_FILE")
   blocked=$(read_int_file "$BLOCKED_FILE")
@@ -130,14 +135,19 @@ do_check() {
     write_int_file 0 "$BLOCKED_FILE"
   elif [ "$blocked" = "1" ]; then
     state="BLOCKED"
-    if [ "$count" -ge 3 ]; then recoverable=1; fi
+    if [ "$match_count" -ge 3 ]; then recoverable=1; fi
   elif [ "$mismatch" = "1" ] && [ "$count" -ge 2 ]; then
     leak_since=$(read_int_file "$LEAK_SINCE_FILE")
     if [ "$leak_since" -gt 0 ] && [ $(( $(now) - leak_since )) -ge "$GRACE_SECONDS" ]; then
-      apply_block
-      write_int_file 1 "$BLOCKED_FILE"
-      blocked=1
-      state="BLOCKED"
+      if [ "$DRY_RUN" = "1" ]; then
+        state="LEAK"
+        blocked=0
+      else
+        apply_block
+        write_int_file 1 "$BLOCKED_FILE"
+        blocked=1
+        state="BLOCKED"
+      fi
     else
       state="LEAK"
     fi
@@ -159,15 +169,19 @@ case "$1" in
     write_int_file $(( $(now) + ALLOW_SECONDS )) "$ALLOWED_UNTIL_FILE"
     write_int_file 0 "$BLOCKED_FILE"
     write_int_file 0 "$COUNT_FILE"
+    write_int_file 0 "$MATCH_FILE"
     remove_block
     log "allow until $(cat "$ALLOWED_UNTIL_FILE")"
+    do_check
     echo '{"ok":true,"action":"allow"}'
     ;;
   block)
     write_int_file 0 "$ALLOWED_UNTIL_FILE"
     write_int_file 1 "$BLOCKED_FILE"
+    write_int_file 0 "$MATCH_FILE"
     apply_block
     log "manual block"
+    do_check
     echo '{"ok":true,"action":"block"}'
     ;;
   start)

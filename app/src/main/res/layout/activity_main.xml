@@ -85,12 +85,41 @@
                 android:textSize="11sp" />
 
             <LinearLayout
+                android:id="@+id/directCard"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="14dp"
                 android:background="@drawable/bg_card"
                 android:orientation="vertical"
                 android:padding="14dp">
+
+                <CheckBox
+                    android:id="@+id/directSwitch"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="全局直连模式（不走代理）"
+                    android:textColor="#E8EEF6"
+                    android:textSize="15sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="打开后强制 proxy_mode=direct；用于配置路由器。关闭后恢复之前的模式。"
+                    android:textColor="#5B6B7D"
+                    android:textSize="11sp"
+                    android:lineSpacingExtra="2dp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/modeCard"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:background="@drawable/bg_card"
+                android:orientation="vertical"
+                android:padding="14dp"
+                android:visibility="gone">
 
                 <TextView
                     android:layout_width="match_parent"
@@ -171,12 +200,14 @@
             </LinearLayout>
 
             <LinearLayout
+                android:id="@+id/settingsCard"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
                 android:background="@drawable/bg_card"
                 android:orientation="vertical"
-                android:padding="14dp">
+                android:padding="14dp"
+                android:visibility="gone">
 
                 <TextView
                     android:layout_width="match_parent"
@@ -239,12 +270,14 @@
             </LinearLayout>
 
             <TextView
+                android:id="@+id/groupsLabel"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="16dp"
                 android:text="代理组"
                 android:textColor="#93A1B3"
-                android:textSize="11sp" />
+                android:textSize="11sp"
+                android:visibility="gone" />
 
             <LinearLayout
                 android:id="@+id/groupsContainer"
@@ -254,12 +287,14 @@
                 android:orientation="vertical" />
 
             <LinearLayout
+                android:id="@+id/leakCard"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="14dp"
                 android:background="@drawable/bg_card"
                 android:orientation="vertical"
-                android:padding="14dp">
+                android:padding="14dp"
+                android:visibility="gone">
 
                 <TextView
                     android:layout_width="match_parent"

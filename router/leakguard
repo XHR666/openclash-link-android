@@ -22,6 +22,7 @@ CHECK_INTERVAL=${CHECK_INTERVAL:-10}
 GRACE_SECONDS=${GRACE_SECONDS:-30}
 ALLOW_SECONDS=${ALLOW_SECONDS:-600}
 DRY_RUN=${DRY_RUN:-1}
+REQUIRE_PROXY=${REQUIRE_PROXY:-1}
 
 mkdir -p "$STATE_DIR"
 
@@ -75,13 +76,23 @@ write_status() {
   speeds=$(speed_json)
   rx=${speeds% *}; tx=${speeds#* }
   cat > "$STATUS_FILE" <<EOF
-{"ok":true,"leak_state":"$state","blocked":$blocked,"recoverable":$recoverable,"dry_run":$([ "$DRY_RUN" = "1" ] && echo true || echo false),"egress_ip":"$ip","egress_loc":"$loc","dns_ip":"$dns_ip","dns_geo":"$dns_geo","mismatch":$mismatch,"mismatch_count":$count,"rx_bps":$rx,"tx_bps":$tx,"ts":$(now)}
+{"ok":true,"leak_state":"$state","blocked":$blocked,"recoverable":$recoverable,"dry_run":$([ "$DRY_RUN" = "1" ] && echo true || echo false),"proxy_mode":"${PROXY_MODE:-unknown}","direct":$([ "${PROXY_MODE:-}" = "direct" ] && echo true || echo false),"egress_ip":"$ip","egress_loc":"$loc","dns_ip":"$dns_ip","dns_geo":"$dns_geo","mismatch":$mismatch,"mismatch_count":$count,"rx_bps":$rx,"tx_bps":$tx,"ts":$(now)}
 EOF
 }
 
 do_check() {
   local ip loc resolver dns_ip dns_geo dns_cc mismatch count allowed_until blocked state recoverable leak_since
   ip=""; loc=""; resolver=""; dns_ip=""; dns_geo=""; dns_cc=""; mismatch=0
+  PROXY_MODE=$(uci -q get openclash.config.proxy_mode 2>/dev/null || echo unknown)
+
+  if [ "$PROXY_MODE" = "direct" ]; then
+    remove_block
+    write_int_file 0 "$BLOCKED_FILE"
+    write_int_file 0 "$COUNT_FILE"
+    write_int_file 0 "$MATCH_FILE"
+    write_status "DIRECT" false false "" "" "" "" false
+    return
+  fi
 
   trace=$(curl -s -m 8 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null)
   ip=$(printf '%s\n' "$trace" | sed -n 's/^ip=//p' | head -1)
@@ -106,6 +117,11 @@ do_check() {
   [ -z "$dns_geo" ] && dns_geo="$dns_cc"
 
   if [ -n "$loc" ] && [ -n "$dns_cc" ] && [ "$loc" != "$dns_cc" ]; then
+    mismatch=1
+  fi
+  # If a proxy is enabled but the observed egress is China, the proxy is not
+  # carrying the probe. Treat this as a leak unless explicitly disabled.
+  if [ "$REQUIRE_PROXY" = "1" ] && [ "$loc" = "CN" ]; then
     mismatch=1
   fi
 

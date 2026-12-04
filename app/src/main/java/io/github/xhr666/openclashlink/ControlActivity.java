@@ -45,6 +45,7 @@ public class ControlActivity extends Activity {
     private ControlClient control;
     private Profile profile;
     private boolean suppressSettings = false;
+    private boolean settingsReady = false;
     private boolean scanStarted = false;
 
     private TextView statusText;
@@ -57,6 +58,8 @@ public class ControlActivity extends Activity {
     private CheckBox snifferCheck;
     private CheckBox streamCheck;
     private CheckBox notifySwitch;
+    private CheckBox directSwitch;
+    private boolean suppressDirect = false;
     private TextView leakStatus;
     private TextView ipText;
     private TextView dnsText;
@@ -91,6 +94,7 @@ public class ControlActivity extends Activity {
         snifferCheck = findViewById(R.id.snifferCheck);
         streamCheck = findViewById(R.id.streamCheck);
         notifySwitch = findViewById(R.id.notifySwitch);
+        directSwitch = findViewById(R.id.directSwitch);
         leakStatus = findViewById(R.id.leakStatus);
         ipText = findViewById(R.id.ipText);
         dnsText = findViewById(R.id.dnsText);
@@ -109,6 +113,7 @@ public class ControlActivity extends Activity {
         Ui.secondary(findViewById(R.id.allowButton));
         Ui.secondary(findViewById(R.id.blockButton));
         bindActions();
+        setContentVisible(false);
         notifySwitch.setChecked(prefs.getBoolean("notify", false));
 
         connect();
@@ -143,19 +148,19 @@ public class ControlActivity extends Activity {
         findViewById(R.id.blockButton).setOnClickListener(v -> controlAction("block", "已请求断网"));
 
         enModeSpinner.setOnItemSelectedListener(new SimpleItemSelected(position -> {
-            if (!suppressSettings && control != null && control.isConfigured()) applyControl("en_mode", getSpinnerValue(enModeSpinner, R.array.en_mode_values), "运行模式");
+            if (settingsReady && !suppressSettings && control != null && control.isConfigured()) applyControl("en_mode", getSpinnerValue(enModeSpinner, R.array.en_mode_values), "运行模式");
         }));
         chinaSpinner.setOnItemSelectedListener(new SimpleItemSelected(position -> {
-            if (!suppressSettings && control != null && control.isConfigured()) applyControl("china_ip_route", getSpinnerValue(chinaSpinner, R.array.china_values), "区域绕过");
+            if (settingsReady && !suppressSettings && control != null && control.isConfigured()) applyControl("china_ip_route", getSpinnerValue(chinaSpinner, R.array.china_values), "区域绕过");
         }));
         dnsSpinner.setOnItemSelectedListener(new SimpleItemSelected(position -> {
-            if (!suppressSettings && control != null && control.isConfigured()) applyControl("dns_proxy", getSpinnerValue(dnsSpinner, R.array.dns_values), "DNS 代理");
+            if (settingsReady && !suppressSettings && control != null && control.isConfigured()) applyControl("dns_proxy", getSpinnerValue(dnsSpinner, R.array.dns_values), "DNS 代理");
         }));
         snifferCheck.setOnCheckedChangeListener((buttonView, isChecked) -> {
-            if (!suppressSettings && control != null && control.isConfigured()) applyControl("sniffer", isChecked ? "1" : "0", "域名嗅探");
+            if (settingsReady && !suppressSettings && control != null && control.isConfigured()) applyControl("sniffer", isChecked ? "1" : "0", "域名嗅探");
         });
         streamCheck.setOnCheckedChangeListener((buttonView, isChecked) -> {
-            if (!suppressSettings && control != null && control.isConfigured()) applyControl("stream", isChecked ? "1" : "0", "流媒体解锁");
+            if (settingsReady && !suppressSettings && control != null && control.isConfigured()) applyControl("stream", isChecked ? "1" : "0", "流媒体解锁");
         });
         notifySwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
             prefs.edit().putBoolean("notify", isChecked).apply();
@@ -165,6 +170,9 @@ public class ControlActivity extends Activity {
             } else {
                 stopService(new Intent(this, LinkService.class));
             }
+        });
+        directSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            if (!suppressDirect) applyDirect(isChecked);
         });
     }
 
@@ -178,18 +186,48 @@ public class ControlActivity extends Activity {
         String[] values = getResources().getStringArray(arrayRes);
         for (int i = 0; i < values.length; i++) {
             if (values[i].equals(value)) {
+                // Setting a Spinner selection can dispatch onItemSelected even
+                // while suppressSettings is being changed. Detach the listener
+                // so a status refresh can never POST a setting to the router.
+                android.widget.AdapterView.OnItemSelectedListener listener =
+                        spinner.getOnItemSelectedListener();
+                spinner.setOnItemSelectedListener(null);
                 spinner.setSelection(i);
+                spinner.setOnItemSelectedListener(listener);
                 return;
             }
         }
     }
 
+
+
     private void connect() {
         clash = new ClashClient(profile.controllerUrl, profile.controllerSecret);
         control = new ControlClient(profile.controlUrl, profile.controlToken);
-        setBusy(true, "连接中…");
+        settingsReady = false;
+        directSwitch.setEnabled(false);
+        setBusy(true, "正在获取状态…");
+        setContentVisible(false);
 
         executor.execute(() -> {
+            JSONObject status = null;
+            if (control.isConfigured()) {
+                try {
+                    status = control.status();
+                } catch (Exception ignored) {
+                }
+            }
+            final JSONObject initialStatus = status;
+            boolean direct = status != null && "direct".equals(status.optString("proxy_mode", ""));
+            if (direct) {
+                main.post(() -> {
+                    applyStatusToUi(initialStatus);
+                    setBusy(false, "直连模式 · 未使用代理");
+                    showDirectOnly();
+                });
+                return;
+            }
+
             try {
                 JSONObject configs = clash.configs();
                 JSONObject proxies = clash.proxies();
@@ -197,29 +235,58 @@ public class ControlActivity extends Activity {
                 main.post(() -> {
                     setBusy(false, "已连接 · 模式 " + mode);
                     highlightMode(mode);
+                    showModeGroups();
                     renderGroups(proxies);
                     if (!scanStarted) {
                         scanStarted = true;
                         startScan();
                     }
-                });
-                if (control.isConfigured()) {
-                    try {
-                        JSONObject status = control.status();
-                        main.post(() -> applyStatusToUi(status));
-                    } catch (Exception ignored) {
+                    if (initialStatus != null) applyStatusToUi(initialStatus);
+                    else {
+                        statusText.setText("已连接控制器 · LeakGuard 状态不可用");
                     }
-                }
+                });
                 main.post(() -> ProfileStore.touch(this, profile));
             } catch (Exception e) {
-                main.post(() -> setBusy(false, "连接失败：" + e.getMessage()));
+                main.post(() -> {
+                    setBusy(false, "连接失败：" + e.getMessage());
+                    setContentVisible(false);
+                });
             }
         });
+    }
+
+    private void showModeGroups() {
+        findViewById(R.id.modeCard).setVisibility(View.VISIBLE);
+        findViewById(R.id.groupsLabel).setVisibility(View.VISIBLE);
+        findViewById(R.id.settingsCard).setVisibility(View.GONE);
+        findViewById(R.id.leakCard).setVisibility(View.GONE);
+    }
+
+    private void showDirectOnly() {
+        findViewById(R.id.modeCard).setVisibility(View.GONE);
+        findViewById(R.id.settingsCard).setVisibility(View.GONE);
+        findViewById(R.id.groupsLabel).setVisibility(View.GONE);
+        findViewById(R.id.leakCard).setVisibility(View.GONE);
+        groupsContainer.removeAllViews();
+    }
+
+    private void setContentVisible(boolean visible) {
+        int v = visible ? View.VISIBLE : View.GONE;
+        findViewById(R.id.modeCard).setVisibility(v);
+        findViewById(R.id.settingsCard).setVisibility(v);
+        findViewById(R.id.groupsLabel).setVisibility(v);
+        findViewById(R.id.leakCard).setVisibility(v);
     }
 
     private void setBusy(boolean busy, String text) {
         statusText.setText(text);
         findViewById(R.id.refreshButton).setEnabled(!busy);
+        findViewById(R.id.scanButton).setEnabled(!busy);
+        findViewById(R.id.modeRule).setEnabled(!busy);
+        findViewById(R.id.modeGlobal).setEnabled(!busy);
+        findViewById(R.id.modeDirect).setEnabled(!busy);
+        directSwitch.setEnabled(!busy);
     }
 
     private void renderGroups(JSONObject root) {
@@ -375,6 +442,70 @@ public class ControlActivity extends Activity {
         }
     }
 
+    private void applyDirect(boolean enable) {
+        if (control == null || !control.isConfigured()) {
+            suppressDirect = true;
+            directSwitch.setChecked(false);
+            suppressDirect = false;
+            statusText.setText("LeakGuard 控制端未配置，不能切换直连");
+            return;
+        }
+        setBusy(true, enable ? "正在切换直连…" : "正在退出直连…");
+        executor.execute(() -> {
+            String error = null;
+            try {
+                if (enable) {
+                    JSONObject current = control.status();
+                    String nowMode = current.optString("proxy_mode", "rule");
+                    if (!"direct".equals(nowMode)) {
+                        prefs.edit().putString("prev_mode_" + profile.id, nowMode).apply();
+                    }
+                    control.set("proxy_mode", "direct");
+                    // If LeakGuard had blocked the LAN, direct mode must lift the block.
+                    try {
+                        control.action("allow");
+                    } catch (Exception ignored) {
+                    }
+                } else {
+                    String previous = prefs.getString("prev_mode_" + profile.id, "rule");
+                    if ("direct".equals(previous)) previous = "rule";
+                    control.set("proxy_mode", previous);
+                }
+                boolean confirmed = false;
+                for (int i = 0; i < 35; i++) {
+                    try {
+                        JSONObject s = control.status();
+                        String expected = enable ? "direct"
+                                : prefs.getString("prev_mode_" + profile.id, "rule");
+                        if (expected.equals(s.optString("proxy_mode"))) {
+                            confirmed = true;
+                            break;
+                        }
+                    } catch (Exception ignored) {
+                    }
+                    Thread.sleep(1000);
+                }
+                if (!confirmed) error = "切换已提交，但状态确认超时";
+            } catch (Exception e) {
+                error = e.getMessage();
+            }
+            final String finalError = error;
+            main.post(() -> {
+                setBusy(false, finalError == null
+                        ? (enable ? "已进入全局直连" : "已退出全局直连")
+                        : "直连切换失败：" + finalError);
+                if (finalError == null) {
+                    Toast.makeText(this, enable ? "已进入全局直连" : "已退出全局直连", Toast.LENGTH_SHORT).show();
+                    connect();
+                } else {
+                    suppressDirect = true;
+                    directSwitch.setChecked(!enable);
+                    suppressDirect = false;
+                }
+            });
+        });
+    }
+
     private void applyMode(String mode) {
         if (control == null || !control.isConfigured()) {
             statusText.setText("请先配置 LeakGuard 控制端（8081）");
@@ -385,10 +516,10 @@ public class ControlActivity extends Activity {
             try {
                 control.set("proxy_mode", mode);
                 boolean ok = false;
-                for (int i = 0; i < 25; i++) {
+                for (int i = 0; i < 30; i++) {
                     try {
                         JSONObject s = control.status();
-                        if (mode.equals(s.optString("proxy_mode")) && mode.equals(s.optString("core_mode"))) {
+                        if (mode.equals(s.optString("proxy_mode"))) {
                             ok = true;
                             break;
                         }
@@ -398,8 +529,11 @@ public class ControlActivity extends Activity {
                 }
                 final boolean confirmed = ok;
                 main.post(() -> {
-                    setBusy(false, confirmed ? "模式已确认：" + mode : "模式切换超时");
-                    if (confirmed) connect();
+                    setBusy(false, confirmed ? "模式已确认：" + mode : "模式切换提交，但确认超时");
+                    if (confirmed) {
+                        Toast.makeText(this, "模式已切换到 " + mode, Toast.LENGTH_SHORT).show();
+                        connect();
+                    }
                 });
             } catch (Exception e) {
                 main.post(() -> setBusy(false, "模式切换失败：" + e.getMessage()));
@@ -451,6 +585,19 @@ public class ControlActivity extends Activity {
     }
 
     private void applyStatusToUi(JSONObject s) {
+        String proxyMode = s.optString("proxy_mode", "");
+        boolean direct = "direct".equals(proxyMode);
+        suppressDirect = true;
+        directSwitch.setChecked(direct);
+        suppressDirect = false;
+
+        if (direct) {
+            showDirectOnly();
+            statusText.setText("直连模式 · 未使用代理");
+            directSwitch.setEnabled(true);
+            return;
+        }
+
         suppressSettings = true;
         String en = s.optString("en_mode", "");
         String china = s.optString("china_ip_route", "0");
@@ -460,11 +607,20 @@ public class ControlActivity extends Activity {
         if (!en.isEmpty()) setSpinnerValue(enModeSpinner, R.array.en_mode_values, en);
         if (!china.isEmpty()) setSpinnerValue(chinaSpinner, R.array.china_values, china);
         if (!dns.isEmpty()) setSpinnerValue(dnsSpinner, R.array.dns_values, dns);
+        boolean oldSuppress = suppressSettings;
+        suppressSettings = true;
         snifferCheck.setChecked("1".equals(sniffer));
         streamCheck.setChecked("1".equals(stream));
+        suppressSettings = oldSuppress;
         suppressSettings = false;
 
-        String proxyMode = s.optString("proxy_mode", "");
+        findViewById(R.id.modeCard).setVisibility(View.VISIBLE);
+        findViewById(R.id.settingsCard).setVisibility(View.VISIBLE);
+        findViewById(R.id.groupsLabel).setVisibility(View.VISIBLE);
+        findViewById(R.id.leakCard).setVisibility(View.VISIBLE);
+        settingsReady = true;
+        directSwitch.setEnabled(true);
+
         if (!proxyMode.isEmpty()) highlightMode(proxyMode);
         String state = s.optString("leak_state", "未配置");
         boolean dryRun = s.optBoolean("dry_run", false);
@@ -555,6 +711,24 @@ public class ControlActivity extends Activity {
             selected.onSelected(position);
         }
         @Override public void onNothingSelected(android.widget.AdapterView<?> parent) { }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        String id = intent.getStringExtra("profile_id");
+        Profile next = id == null ? null : ProfileStore.find(this, id);
+        if (next == null) next = ProfileStore.getActive(this);
+        if (next == null || (profile != null && next.id.equals(profile.id))) return;
+        profile = next;
+        ProfileStore.setActive(this, next.id);
+        profileNameTitle.setText(next.name);
+        profileUrlText.setText(next.controllerUrl);
+        scanStarted = false;
+        latencies.clear();
+        groupsContainer.removeAllViews();
+        connect();
     }
 
     @Override

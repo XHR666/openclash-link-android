@@ -18,9 +18,12 @@ with OpenClash, Mihomo, Proxly, or any proxy provider.
 - On app launch, tests every selectable node once and displays latency.
   **The scanner never changes the selected node.**
 - Optional foreground notification with up/down speed, state, and actions.
+- A persistent **global direct mode** switch for configuring the router
+  without any proxy.
 - LeakGuard: the router-side companion checks egress IP vs DNS resolver,
   and can block **all LAN-to-WAN forwarding** until the user allows traffic
-  again.
+  again. While a proxy mode is enabled, a China egress is treated as a
+  proxy failure rather than a healthy match.
 
 ## Requirements
 

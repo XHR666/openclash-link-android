@@ -53,6 +53,10 @@ nftables.
 ## Failure / mutation cases to verify during step 9
 
 - Mismatch oracle forced → state must become LEAK after 2 samples.
+- Proxy enabled but egress is CN → must not be treated as OK.
+- Global direct switch → mode becomes direct, state DIRECT, no proxy.
+- Notification truth: exactly one notification; tapping it must reuse the existing control screen.
+- Rapid card open/back cycles must not exit the app or stack duplicate control screens.
 - No user action → BLOCKED after grace; LAN client loses WAN.
 - Allow action → nft table removed; traffic resumes.
 - Manual block → nft table present even in OK state.

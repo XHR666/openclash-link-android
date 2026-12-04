@@ -7,6 +7,10 @@ with OpenClash, Mihomo, Proxly, or any proxy provider.
 
 ## What it does
 
+- Launch screen lists paired routers; tap a card to open its control screen.
+- Adding a device validates both controller and LeakGuard endpoints before
+  saving; incomplete or unreachable profiles are rejected.
+
 - Connects to the OpenClash / Mihomo external controller over LAN.
 - Switches proxy groups and nodes; shows the selected node.
 - Rule / Global / Direct mode, plus OpenClash quick settings:

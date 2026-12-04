@@ -1,0 +1,197 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/editRoot"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/bg_app">
+
+    <ScrollView
+        android:id="@+id/editScroll"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:clipToPadding="false"
+        android:fillViewport="true">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingLeft="20dp"
+            android:paddingTop="12dp"
+            android:paddingRight="20dp"
+            android:paddingBottom="28dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/backButton"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
+                    android:gravity="center"
+                    android:text="‹"
+                    android:textColor="#E8EEF6"
+                    android:textSize="34sp"
+                    android:clickable="true"
+                    android:focusable="true" />
+
+                <TextView
+                    android:id="@+id/editTitle"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="添加设备"
+                    android:textColor="#E8EEF6"
+                    android:textSize="20sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:text="连接信息会在保存前实际验证；验证通过后才会创建卡片。"
+                android:textColor="#93A1B3"
+                android:textSize="13sp"
+                android:lineSpacingExtra="3dp" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="22dp"
+                android:text="名称"
+                android:textColor="#93A1B3"
+                android:textSize="12sp" />
+
+            <EditText
+                android:id="@+id/profileName"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:background="@drawable/bg_input"
+                android:hint="例如：客厅路由器"
+                android:inputType="text"
+                android:maxLines="1"
+                android:textColor="#E8EEF6"
+                android:textColorHint="#5B6B7D"
+                android:textSize="14sp" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:text="控制器 URL"
+                android:textColor="#93A1B3"
+                android:textSize="12sp" />
+
+            <EditText
+                android:id="@+id/profileControllerUrl"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:background="@drawable/bg_input"
+                android:hint="http://192.168.100.1:9090"
+                android:inputType="textUri"
+                android:maxLines="1"
+                android:textColor="#E8EEF6"
+                android:textColorHint="#5B6B7D"
+                android:textSize="14sp" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:text="API Secret"
+                android:textColor="#93A1B3"
+                android:textSize="12sp" />
+
+            <EditText
+                android:id="@+id/profileControllerSecret"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:background="@drawable/bg_input"
+                android:hint="OpenClash / Mihomo secret"
+                android:inputType="textPassword"
+                android:maxLines="1"
+                android:textColor="#E8EEF6"
+                android:textColorHint="#5B6B7D"
+                android:textSize="14sp" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:text="LeakGuard 控制 URL"
+                android:textColor="#93A1B3"
+                android:textSize="12sp" />
+
+            <EditText
+                android:id="@+id/profileControlUrl"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:background="@drawable/bg_input"
+                android:hint="http://192.168.100.1:8081/cgi-bin/oc"
+                android:inputType="textUri"
+                android:maxLines="1"
+                android:textColor="#E8EEF6"
+                android:textColorHint="#5B6B7D"
+                android:textSize="14sp" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:text="LeakGuard Token"
+                android:textColor="#93A1B3"
+                android:textSize="12sp" />
+
+            <EditText
+                android:id="@+id/profileControlToken"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:background="@drawable/bg_input"
+                android:hint="路由器 /etc/leakguard.token"
+                android:inputType="textPassword"
+                android:maxLines="1"
+                android:textColor="#E8EEF6"
+                android:textColorHint="#5B6B7D"
+                android:textSize="14sp" />
+
+            <TextView
+                android:id="@+id/editError"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:textColor="#FF5D5D"
+                android:textSize="12sp"
+                android:visibility="gone" />
+
+            <Button
+                android:id="@+id/testSaveButton"
+                android:layout_width="match_parent"
+                android:layout_height="54dp"
+                android:layout_marginTop="22dp"
+                android:background="@drawable/bg_primary"
+                android:text="测试并保存"
+                android:textColor="#FFFFFF"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/cancelButton"
+                android:layout_width="match_parent"
+                android:layout_height="46dp"
+                android:layout_marginTop="10dp"
+                android:background="@drawable/bg_secondary"
+                android:text="取消"
+                android:textColor="#E8EEF6"
+                android:textSize="14sp" />
+        </LinearLayout>
+    </ScrollView>
+</FrameLayout>

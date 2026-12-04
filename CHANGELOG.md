@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.0 — device-list UI and safe add flow
+
+- New launch screen: paired devices, status probe, last-connected time.
+- Add/edit device requires a live controller + LeakGuard validation before save.
+- Control screen is now entered from a device card; includes back navigation.
+- Status bar / display-cutout / navigation-bar insets handled explicitly.
+- Dark card UI with segmented mode controls and consistent design tokens.
+
 ## 1.0.0 — initial implementation
 
 - Android controller for OpenClash / Mihomo external controller.

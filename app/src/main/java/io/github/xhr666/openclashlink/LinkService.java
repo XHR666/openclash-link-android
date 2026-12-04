@@ -7,7 +7,6 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.graphics.drawable.Icon;
 import android.content.Intent;
-import android.content.SharedPreferences;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.SystemClock;
@@ -25,7 +24,6 @@ public class LinkService extends Service {
     private static final int ALERT_ID = 1002;
     private static final int NOTIFICATION_ID = 1001;
     private ScheduledExecutorService scheduler;
-    private SharedPreferences prefs;
 
     private double lastDown = -1;
     private double lastUp = -1;
@@ -35,7 +33,6 @@ public class LinkService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
-        prefs = getSharedPreferences("openclash_link", MODE_PRIVATE);
         createChannel();
         startForegroundCompat(buildNotification(CHANNEL_ID, "正在连接…", "OpenClash Link", false));
         scheduler = Executors.newSingleThreadScheduledExecutor();
@@ -43,17 +40,19 @@ public class LinkService extends Service {
     }
 
     private void tick() {
-        String controllerUrl = prefs.getString("controller_url", "");
-        String controllerSecret = prefs.getString("controller_secret", "");
-        String leakUrl = prefs.getString("leak_url", "");
-        String leakToken = prefs.getString("leak_token", "");
-
-        String title = "OpenClash Link · 未配置";
-        String text = "请先在 App 中填写控制器";
+        Profile profile = ProfileStore.getActive(this);
+        String title = "OpenClash Link · 未添加设备";
+        String text = "打开 App 添加路由器";
         boolean hasAction = false;
+        if (profile == null) {
+            NotificationManager manager = getSystemService(NotificationManager.class);
+            if (manager != null) manager.notify(NOTIFICATION_ID,
+                    buildNotification(CHANNEL_ID, text, title, false));
+            return;
+        }
 
-        ClashClient clash = new ClashClient(controllerUrl, controllerSecret);
-        ControlClient control = new ControlClient(leakUrl, leakToken);
+        ClashClient clash = new ClashClient(profile.controllerUrl, profile.controllerSecret);
+        ControlClient control = new ControlClient(profile.controlUrl, profile.controlToken);
 
         JSONObject status = null;
         if (control.isConfigured()) {
@@ -150,7 +149,7 @@ public class LinkService extends Service {
                 .setStyle(new Notification.BigTextStyle().bigText(text))
                 .setSmallIcon(R.drawable.ic_stat_link)
                 .setContentIntent(PendingIntent.getActivity(this, 0,
-                        new Intent(this, MainActivity.class),
+                        new Intent(this, ControlActivity.class),
                         PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE))
                 .setOngoing(true)
                 .setOnlyAlertOnce(true);

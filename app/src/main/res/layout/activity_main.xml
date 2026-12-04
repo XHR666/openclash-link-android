@@ -1,0 +1,321 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#0B0F14"
+    android:fillViewport="true">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="16dp">
+
+        <TextView
+            android:id="@+id/titleText"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="OpenClash Link"
+            android:textColor="#E8EEF6"
+            android:textSize="24sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/statusText"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="未连接"
+            android:textColor="#93A1B3"
+            android:textSize="13sp" />
+
+        <TextView
+            android:id="@+id/latencyText"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text=""
+            android:textColor="#93A1B3"
+            android:textSize="12sp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:background="#141A22"
+            android:orientation="vertical"
+            android:padding="12dp">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="控制器"
+                android:textColor="#93A1B3"
+                android:textSize="12sp" />
+
+            <EditText
+                android:id="@+id/controllerUrl"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:hint="http://192.168.100.1:9090"
+                android:inputType="textUri"
+                android:textColor="#E8EEF6"
+                android:textColorHint="#5B6B7D"
+                android:textSize="14sp" />
+
+            <EditText
+                android:id="@+id/controllerSecret"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:hint="Clash API Secret"
+                android:inputType="textPassword"
+                android:textColor="#E8EEF6"
+                android:textColorHint="#5B6B7D"
+                android:textSize="14sp" />
+
+            <EditText
+                android:id="@+id/leakUrl"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:hint="LeakGuard API（可选）"
+                android:inputType="textUri"
+                android:textColor="#E8EEF6"
+                android:textColorHint="#5B6B7D"
+                android:textSize="14sp" />
+
+            <EditText
+                android:id="@+id/leakToken"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:hint="LeakGuard Token"
+                android:inputType="textPassword"
+                android:textColor="#E8EEF6"
+                android:textColorHint="#5B6B7D"
+                android:textSize="14sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/saveButton"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="保存" />
+
+                <Button
+                    android:id="@+id/connectButton"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="连接" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:background="#141A22"
+            android:orientation="vertical"
+            android:padding="12dp">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="代理模式"
+                android:textColor="#93A1B3"
+                android:textSize="12sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/modeRule"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="规则" />
+
+                <Button
+                    android:id="@+id/modeGlobal"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="全局" />
+
+                <Button
+                    android:id="@+id/modeDirect"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="直连" />
+            </LinearLayout>
+
+            <Button
+                android:id="@+id/scanButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="测速全部节点" />
+
+            <Button
+                android:id="@+id/refreshButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="刷新节点/状态" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:background="#141A22"
+            android:orientation="vertical"
+            android:padding="12dp">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="运行设置"
+                android:textColor="#93A1B3"
+                android:textSize="12sp" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="运行模式"
+                android:textColor="#93A1B3"
+                android:textSize="12sp" />
+
+            <Spinner
+                android:id="@+id/enModeSpinner"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="区域绕过"
+                android:textColor="#93A1B3"
+                android:textSize="12sp" />
+
+            <Spinner
+                android:id="@+id/chinaSpinner"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content" />
+
+            <CheckBox
+                android:id="@+id/snifferCheck"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="域名嗅探"
+                android:textColor="#E8EEF6" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="DNS 代理"
+                android:textColor="#93A1B3"
+                android:textSize="12sp" />
+
+            <Spinner
+                android:id="@+id/dnsSpinner"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content" />
+
+            <CheckBox
+                android:id="@+id/streamCheck"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="流媒体解锁"
+                android:textColor="#E8EEF6" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/groupsContainer"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:orientation="vertical" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:background="#141A22"
+            android:orientation="vertical"
+            android:padding="12dp">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="LeakGuard"
+                android:textColor="#93A1B3"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/leakStatus"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="未配置"
+                android:textColor="#E8EEF6"
+                android:textSize="14sp" />
+
+            <TextView
+                android:id="@+id/ipText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="IP: —"
+                android:textColor="#93A1B3"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/dnsText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="DNS: —"
+                android:textColor="#93A1B3"
+                android:textSize="12sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/checkButton"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="检测" />
+
+                <Button
+                    android:id="@+id/allowButton"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="继续使用" />
+
+                <Button
+                    android:id="@+id/blockButton"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="断网" />
+            </LinearLayout>
+
+            <CheckBox
+                android:id="@+id/notifySwitch"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="常驻通知（速度/状态）"
+                android:textColor="#E8EEF6" />
+        </LinearLayout>
+    </LinearLayout>
+</ScrollView>

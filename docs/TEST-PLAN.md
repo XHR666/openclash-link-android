@@ -16,6 +16,17 @@ gradle :app:assembleRelease
 Current result: unit tests 3/3 pass; debug and signed release APKs build.
 The release APK signature is verified with `apksigner verify --print-certs`.
 
+Router state machine is tested offline with mocked `curl`/`dig`/`jsonfilter`/`nft`:
+
+```sh
+sh router/test_leakguard.sh
+```
+
+Result: 15/15 assertions pass (first mismatch is not yet LEAK; second
+blocks; allow removes the block; match clears mismatch; manual block stays;
+recoverable after 3 matched checks; dry-run is non-blocking and leaves nft untouched). This does **not** touch the router or
+nftables.
+
 ## Manual tests (NOT RUN, require user confirmation)
 
 1. Install the signed APK on the Android 16 phone.

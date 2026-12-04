@@ -4,9 +4,10 @@
 set -eu
 BASE=$(cd "$(dirname "$0")" && pwd)
 
-install -m 0755 "$BASE/leakguard" /usr/sbin/leakguard
+cp "$BASE/leakguard" /usr/sbin/leakguard
+chmod 0755 /usr/sbin/leakguard
 if [ ! -f /etc/leakguard.token ]; then
-    openssl rand -hex 24 > /etc/leakguard.token
+    head -c 32 /dev/urandom | md5sum | cut -d" " -f1 > /etc/leakguard.token
     chmod 600 /etc/leakguard.token
 fi
 if [ ! -f /etc/leakguard.conf ]; then
@@ -22,11 +23,13 @@ EOF
     chmod 600 /etc/leakguard.conf
 fi
 
-install -m 0755 "$BASE/leakguard.init" /etc/init.d/leakguard
+cp "$BASE/leakguard.init" /etc/init.d/leakguard
+chmod 0755 /etc/init.d/leakguard
 /etc/init.d/leakguard enable
 
 mkdir -p /www-control/cgi-bin
-install -m 0755 "$BASE/oc-control.cgi" /www-control/cgi-bin/oc
+cp "$BASE/oc-control.cgi" /www-control/cgi-bin/oc
+chmod 0755 /www-control/cgi-bin/oc
 
 echo "installed. daemon not started; nftables unchanged."
 echo "control token: /etc/leakguard.token (600)"

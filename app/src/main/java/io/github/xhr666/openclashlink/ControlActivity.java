@@ -467,7 +467,8 @@ public class ControlActivity extends Activity {
         String proxyMode = s.optString("proxy_mode", "");
         if (!proxyMode.isEmpty()) highlightMode(proxyMode);
         String state = s.optString("leak_state", "未配置");
-        leakStatus.setText("状态：" + state);
+        boolean dryRun = s.optBoolean("dry_run", false);
+        leakStatus.setText("状态：" + state + (dryRun ? " · DRY-RUN" : ""));
         if ("OK".equalsIgnoreCase(state) || "ALLOWED".equalsIgnoreCase(state)) {
             leakStatus.setTextColor(Color.parseColor("#35D07F"));
         } else if ("LEAK".equalsIgnoreCase(state) || "SUSPECT".equalsIgnoreCase(state)) {

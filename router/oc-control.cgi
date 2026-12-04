@@ -1,9 +1,13 @@
 #!/bin/sh
 # OpenClash Link control endpoint. LAN-only; token protected.
-TOKEN=$(cat /etc/leakguard.token 2>/dev/null || true)
-SECRET=$(sed -n 's/^secret:[[:space:]]*//p' /etc/openclash/nmb.yaml 2>/dev/null | head -1)
-API='http://127.0.0.1:9090'
-LEAK_STATUS='/tmp/leakguard/status.json'
+TOKEN_FILE=${LEAKGUARD_TOKEN_FILE:-/etc/leakguard.token}
+NMB_FILE=${LEAKGUARD_NMB_FILE:-/etc/openclash/nmb.yaml}
+LEAK_STATUS=${LEAKGUARD_STATUS_FILE:-/tmp/leakguard/status.json}
+LEAKGUARD_BIN=${LEAKGUARD_BIN:-/usr/sbin/leakguard}
+OC_RESTART=${OC_RESTART:-/etc/init.d/openclash}
+TOKEN=$(cat "$TOKEN_FILE" 2>/dev/null || true)
+SECRET=$(sed -n 's/^secret:[[:space:]]*//p' "$NMB_FILE" 2>/dev/null | head -1)
+API=${CLASH_API:-http://127.0.0.1:9090}
 [ -n "$TOKEN" ] || { printf '{"ok":false,"error":"no token"}\n'; exit 0; }
 
 echo 'Content-Type: application/json'
@@ -58,18 +62,18 @@ case "$action" in
       "$pm" "$cm" "$em" "$om" "$cn" "$sn" "$dns" "$st" "$(leak_status_json)"
     ;;
   check)
-    /usr/sbin/leakguard check >/dev/null 2>&1 || true
+    "$LEAKGUARD_BIN" check >/dev/null 2>&1 || true
     ip=$(jget '@.egress_ip'); loc=$(jget '@.egress_loc')
     dns_txt=$(jget '@.dns_geo'); dns_ip=$(jget '@.dns_ip')
     printf '{"ok":true,"ip":"%s","loc":"%s","dns_txt":"%s","dns_google":"%s"}\n' \
       "$ip" "$loc" "$dns_txt" "$dns_ip"
     ;;
   allow)
-    /usr/sbin/leakguard allow >/dev/null 2>&1 || true
+    "$LEAKGUARD_BIN" allow >/dev/null 2>&1 || true
     printf '{"ok":true,"action":"allow"}\n'
     ;;
   block)
-    /usr/sbin/leakguard block >/dev/null 2>&1 || true
+    "$LEAKGUARD_BIN" block >/dev/null 2>&1 || true
     printf '{"ok":true,"action":"block"}\n'
     ;;
   set)
@@ -98,7 +102,7 @@ case "$action" in
       *) printf '{"ok":false,"error":"unknown key"}\n'; exit 0 ;;
     esac
     uci commit openclash
-    setsid /etc/init.d/openclash restart >/tmp/oc-control-restart.log 2>&1 &
+    setsid "$OC_RESTART" restart >/tmp/oc-control-restart.log 2>&1 &
     printf '{"ok":true,"restarting":true,"key":"%s","value":"%s"}\n' "$key" "$value"
     ;;
   *)

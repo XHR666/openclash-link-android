@@ -45,7 +45,7 @@ public final class SiteProbe {
         List<Result> results = new ArrayList<>();
         for (Future<Result> f : futures) {
             try {
-                results.add(f.get(9, TimeUnit.SECONDS));
+                results.add(f.get(7, TimeUnit.SECONDS));
             } catch (Exception e) {
                 results.add(new Result("站点", "", -1, 0, "超时"));
             }
@@ -59,8 +59,8 @@ public final class SiteProbe {
         try {
             URL url = new URL(u);
             conn = (HttpURLConnection) url.openConnection();
-            conn.setConnectTimeout(6000);
-            conn.setReadTimeout(6000);
+            conn.setConnectTimeout(4000);
+            conn.setReadTimeout(4000);
             conn.setInstanceFollowRedirects(true);
             conn.setRequestMethod("HEAD");
             conn.setRequestProperty("User-Agent", "OpenClash-Link/1.4");

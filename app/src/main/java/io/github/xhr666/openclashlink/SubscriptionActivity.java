@@ -43,7 +43,7 @@ public class SubscriptionActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_subscription);
-        Ui.applyInsets(this, findViewById(R.id.subscriptionScroll));
+        Ui.applyInsets(this, findViewById(R.id.subscriptionRoot));
         ThemeManager.applyViewTheme(this, findViewById(R.id.subscriptionRoot));
         profile = ProfileStore.getActive(this);
         if (profile == null) {

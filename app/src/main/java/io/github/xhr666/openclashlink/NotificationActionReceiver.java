@@ -12,11 +12,20 @@ public class NotificationActionReceiver extends BroadcastReceiver {
         if (profile == null) return;
         final ControlClient client = new ControlClient(profile.controlUrl, profile.controlToken);
         if (!client.isConfigured() || action == null) return;
+        if (!"ALLOW".equals(action) && !"BLOCK".equals(action)) {
+            Intent check = new Intent(context, LinkService.class);
+            check.setAction(LinkService.ACTION_CHECK);
+            try {
+                if (android.os.Build.VERSION.SDK_INT >= 26) context.startForegroundService(check);
+                else context.startService(check);
+            } catch (Exception ignored) {
+            }
+            return;
+        }
         new Thread(() -> {
             try {
                 if ("ALLOW".equals(action)) client.action("allow");
-                else if ("BLOCK".equals(action)) client.action("block");
-                else client.action("check");
+                else client.action("block");
             } catch (Exception ignored) {
             }
         }).start();

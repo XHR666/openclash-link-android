@@ -2,11 +2,15 @@ package io.github.xhr666.openclashlink;
 
 import android.app.Activity;
 import android.app.Dialog;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.IntentFilter;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.os.Bundle;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
@@ -17,6 +21,7 @@ import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 
@@ -36,22 +41,23 @@ public class ProfilesActivity extends Activity {
     private LinearLayout container;
     private TextView emptyText;
     private SwipeRefreshLayout refreshLayout;
-    private SkeletonView skeleton;
     private int generation = 0;
     private int probePending = 0;
     private boolean hasLoaded = false;
+    private BroadcastReceiver leakReceiver;
+    private Dialog leakDialog;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_profiles);
         Ui.applyInsets(this, findViewById(R.id.profilesScroll));
+        ThemeManager.applyViewTheme(this, findViewById(R.id.profilesRoot));
         container = findViewById(R.id.profilesContainer);
         emptyText = findViewById(R.id.emptyText);
         refreshLayout = findViewById(R.id.profilesRefresh);
-        skeleton = findViewById(R.id.profilesSkeleton);
-        refreshLayout.setColorSchemeColors(Color.parseColor("#4F8CFF"));
-        refreshLayout.setProgressBackgroundColorSchemeColor(Color.parseColor("#141A22"));
+        refreshLayout.setColorSchemeColors(ThemeManager.accent(this));
+        refreshLayout.setProgressBackgroundColorSchemeColor(ThemeManager.surface(this));
         refreshLayout.setOnRefreshListener(() -> refresh(false));
         Ui.primary(findViewById(R.id.addProfileButton));
         findViewById(R.id.addProfileButton).setOnClickListener(v -> openEdit(null));
@@ -63,6 +69,58 @@ public class ProfilesActivity extends Activity {
     protected void onResume() {
         super.onResume();
         refresh(!hasLoaded);
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        leakReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, android.content.Intent intent) {
+                if (isFinishing() || isDestroyed()) return;
+                String title = intent.getStringExtra("title");
+                String text = intent.getStringExtra("text");
+                Profile p = ProfileStore.getActive(ProfilesActivity.this);
+                if (p == null) return;
+                if (leakDialog != null && leakDialog.isShowing()) leakDialog.dismiss();
+                leakDialog = LeakAlertDialog.show(ProfilesActivity.this,
+                        title == null ? "检测到网络泄漏" : title,
+                        text == null ? "" : text,
+                        v -> runControl(p, "allow"),
+                        v -> runControl(p, "block"));
+            }
+        };
+        IntentFilter filter = new IntentFilter(LinkService.ACTION_ALERT);
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(leakReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(leakReceiver, filter);
+        }
+    }
+
+    @Override
+    protected void onStop() {
+        if (leakReceiver != null) {
+            try { unregisterReceiver(leakReceiver); } catch (Exception ignored) {}
+            leakReceiver = null;
+        }
+        if (leakDialog != null && leakDialog.isShowing()) leakDialog.dismiss();
+        leakDialog = null;
+        super.onStop();
+    }
+
+    private void runControl(Profile p, String action) {
+        executor.execute(() -> {
+            try {
+                new ControlClient(p.controlUrl, p.controlToken).action(action);
+                main.post(() -> Toast.makeText(this,
+                        "allow".equals(action) ? "已允许继续使用" : "已请求断网",
+                        Toast.LENGTH_SHORT).show());
+            } catch (Exception e) {
+                main.post(() -> Toast.makeText(this, "操作失败：" + e.getMessage(),
+                        Toast.LENGTH_LONG).show());
+            }
+        });
     }
 
     private void openEdit(String profileId) {
@@ -87,14 +145,7 @@ public class ProfilesActivity extends Activity {
         container.removeAllViews();
         emptyText.setVisibility(profiles.isEmpty() ? View.VISIBLE : View.GONE);
         if (showSkeleton || !hasLoaded) {
-            skeleton.setVisibility(View.VISIBLE);
-            skeleton.start();
             refreshLayout.setRefreshing(true);
-        } else {
-            skeleton.setVisibility(View.GONE);
-            skeleton.stop();
-            // Pull-to-refresh keeps its own spinner; a silent resume does not.
-            if (!refreshLayout.isRefreshing()) refreshLayout.setRefreshing(false);
         }
         final int gen = ++generation;
         probePending = profiles.size();
@@ -107,13 +158,12 @@ public class ProfilesActivity extends Activity {
             container.addView(card, lp);
             probe(p, card, gen);
         }
+        ThemeManager.applyViewTheme(this, findViewById(R.id.profilesRoot));
         hasLoaded = true;
     }
 
     private void finishLoading() {
         refreshLayout.setRefreshing(false);
-        skeleton.stop();
-        skeleton.setVisibility(View.GONE);
     }
 
     private void probeDone() {
@@ -338,7 +388,6 @@ public class ProfilesActivity extends Activity {
     @Override
     protected void onDestroy() {
         executor.shutdownNow();
-        if (skeleton != null) skeleton.stop();
         super.onDestroy();
     }
 }

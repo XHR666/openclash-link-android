@@ -39,6 +39,18 @@ public class ClashClient {
     }
 
     private String request(String method, String path, String body) throws Exception {
+        try {
+            return requestOnce(method, path, body);
+        } catch (java.io.IOException first) {
+            try {
+                Thread.sleep(500);
+            } catch (InterruptedException ignored) {
+            }
+            return requestOnce(method, path, body);
+        }
+    }
+
+    private String requestOnce(String method, String path, String body) throws Exception {
         if (baseUrl.isEmpty()) throw new IllegalStateException("控制器地址未配置");
         HttpURLConnection conn = (HttpURLConnection) new URL(baseUrl + path).openConnection();
         conn.setRequestMethod(method);
@@ -62,6 +74,7 @@ public class ClashClient {
                 while ((line = reader.readLine()) != null) sb.append(line).append('\n');
             }
         }
+        AppLog.log("clash", method + " " + path + " -> " + code);
         if (code == 401) throw new IllegalStateException("API 密钥错误");
         if (code < 200 || code >= 300) throw new IllegalStateException("HTTP " + code + ": " + sb);
         return sb.toString();

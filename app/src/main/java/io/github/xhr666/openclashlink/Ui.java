@@ -12,6 +12,7 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.Button;
+import android.widget.TextView;
 
 public final class Ui {
     private Ui() {
@@ -22,7 +23,8 @@ public final class Ui {
         Window window = activity.getWindow();
         window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
         window.setStatusBarColor(Color.TRANSPARENT);
-        window.setNavigationBarColor(Color.parseColor("#0B0F14"));
+        window.setNavigationBarColor(ThemeManager.isDark(activity)
+                ? Color.parseColor("#0B0F14") : Color.parseColor("#F4F6F9"));
 
         if (Build.VERSION.SDK_INT >= 28) {
             WindowManager.LayoutParams lp = window.getAttributes();
@@ -34,9 +36,9 @@ public final class Ui {
             window.setDecorFitsSystemWindows(false);
             WindowInsetsController controller = window.getInsetsController();
             if (controller != null) {
-                controller.setSystemBarsAppearance(0,
-                        WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                                | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+                int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                controller.setSystemBarsAppearance(ThemeManager.isDark(activity) ? 0 : mask, mask);
             }
             root.setOnApplyWindowInsetsListener((view, insets) -> {
                 Insets bars = insets.getInsets(
@@ -66,6 +68,7 @@ public final class Ui {
     }
 
     public static GradientDrawable card(Context context) {
+        if (!ThemeManager.isDark(context)) return ThemeManager.lightCard(context);
         GradientDrawable d = new GradientDrawable();
         d.setColor(Color.parseColor("#141A22"));
         d.setCornerRadius(dp(context, 18));
@@ -81,11 +84,16 @@ public final class Ui {
         button.setMinHeight(dp(button.getContext(), 52));
     }
 
-    public static void secondary(Button button) {
-        button.setAllCaps(false);
-        button.setTextColor(Color.parseColor("#E8EEF6"));
+    public static void secondary(TextView button) {
+        if (button instanceof Button) ((Button) button).setAllCaps(false);
+        button.setTextColor(ThemeManager.isDark(button.getContext())
+                ? Color.parseColor("#E8EEF6") : Color.parseColor("#16202B"));
         button.setTextSize(14);
-        button.setBackgroundResource(R.drawable.bg_secondary);
+        if (ThemeManager.isDark(button.getContext())) {
+            button.setBackgroundResource(R.drawable.bg_secondary);
+        } else {
+            button.setBackground(ThemeManager.lightSecondary(button.getContext()));
+        }
         button.setMinHeight(dp(button.getContext(), 44));
     }
 }

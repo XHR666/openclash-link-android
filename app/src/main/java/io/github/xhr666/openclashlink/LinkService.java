@@ -5,6 +5,14 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.graphics.PixelFormat;
+import android.provider.Settings;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 import android.content.Intent;
 import android.graphics.drawable.Icon;
 import android.os.Build;
@@ -24,6 +32,8 @@ import okhttp3.WebSocket;
 import okhttp3.WebSocketListener;
 
 public class LinkService extends Service {
+    public static final String ACTION_CHECK = "io.github.xhr666.openclashlink.CHECK";
+    public static final String ACTION_ALERT = "io.github.xhr666.openclashlink.LEAK_ALERT";
     private static final String CHANNEL_ID = "openclash_link_status_v2";
     private static final int NOTIFICATION_ID = 1001;
     private static final int LEGACY_ALERT_ID = 1002;
@@ -40,15 +50,23 @@ public class LinkService extends Service {
             .build();
     private WebSocket trafficSocket;
     private String trafficKey = "";
+    private WindowManager overlayWindow;
+    private View overlayView;
     private volatile double wsDown = -1;
     private volatile double wsUp = -1;
     private volatile long wsAt = 0;
+    private volatile boolean checkingUi = false;
 
     private String lastTitle = "OpenClash Link";
     private String lastIpLine = "IP  —";
     private String lastDnsLine = "DNS  —";
     private String lastSpeedLine = "下行 --   上行 --";
     private boolean lastActions = false;
+    private final java.util.concurrent.atomic.AtomicBoolean checking =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+    private String lastGoodIp = "";
+    private String lastGoodLoc = "";
+    private String lastGoodDns = "";
 
     @Override
     public void onCreate() {
@@ -62,6 +80,15 @@ public class LinkService extends Service {
     }
 
     private void tick() {
+        if (!checking.compareAndSet(false, true)) return;
+        try {
+            tickLocked();
+        } finally {
+            checking.set(false);
+        }
+    }
+
+    private void tickLocked() {
         Profile profile = ProfileStore.getActive(this);
         String title = "OpenClash Link  未添加设备";
         String text = "打开 App 添加路由器";
@@ -125,6 +152,14 @@ public class LinkService extends Service {
             ip = status.optString("egress_ip", "—");
             loc = status.optString("egress_loc", "—");
             dns = status.optString("dns_geo", "—");
+            if (!ip.isEmpty() && !"—".equals(ip)) { lastGoodIp = ip; lastGoodLoc = loc; }
+            if (!dns.isEmpty() && !"—".equals(dns)) lastGoodDns = dns;
+            if ((ip.isEmpty() || "—".equals(ip)) && !lastGoodIp.isEmpty()) {
+                ip = lastGoodIp; loc = lastGoodLoc;
+            }
+            if ((dns.isEmpty() || "—".equals(dns)) && !lastGoodDns.isEmpty()) {
+                dns = lastGoodDns;
+            }
             double routerRx = status.optDouble("rx_bps", -1);
             double routerTx = status.optDouble("tx_bps", -1);
             // Router counters update only every CHECK_INTERVAL; prefer the
@@ -149,8 +184,9 @@ public class LinkService extends Service {
                 text = recoverable ? "网络仍断开；点继续使用恢复" : "正在重新检测  IP " + ip + "  DNS " + dns;
                 hasAction = true;
                 alert = true;
-            } else if ("LEAK".equalsIgnoreCase(state) || "SUSPECT".equalsIgnoreCase(state)
-                    || "NO_PROXY".equalsIgnoreCase(state)) {
+            } else if ("LEAK".equalsIgnoreCase(state) || "MISMATCH".equalsIgnoreCase(state)
+                    || "SUSPECT".equalsIgnoreCase(state) || "NO_PROXY".equalsIgnoreCase(state)
+                    || status.optBoolean("mismatch", false)) {
                 title = "OpenClash Link  检测到不一致";
                 text = "IP " + ip + " (" + loc + ")  DNS " + dns + (dryRun ? "  DRY-RUN" : "");
                 hasAction = true;
@@ -173,6 +209,18 @@ public class LinkService extends Service {
 
         boolean newAlert = alert && !state.equals(lastAlertState);
         lastAlertState = alert ? state : "";
+        if (newAlert) {
+            if (!App.isForeground() && Settings.canDrawOverlays(this)) {
+                showAlertOverlay(title, text);
+            } else {
+                Intent broadcast = new Intent(ACTION_ALERT).setPackage(getPackageName());
+                broadcast.putExtra("title", title);
+                broadcast.putExtra("text", text);
+                sendBroadcast(broadcast);
+            }
+            AppLog.log("service", "alert " + title);
+        }
+        if (!alert) hideAlertOverlay();
         String speedLine = downRate >= 0
                 ? "下行 " + formatRate(downRate) + "   上行 " + formatRate(upRate)
                 : "下行 --   上行 --";
@@ -194,6 +242,104 @@ public class LinkService extends Service {
         Notification notification = buildNotification(title, summary, bigText, actions, alert);
         NotificationManager manager = getSystemService(NotificationManager.class);
         if (manager != null) manager.notify(NOTIFICATION_ID, notification);
+    }
+
+    private int dp(int v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+
+    private void showAlertOverlay(String title, String text) {
+        hideAlertOverlay();
+        if (!Settings.canDrawOverlays(this)) return;
+        overlayWindow = (WindowManager) getSystemService(WINDOW_SERVICE);
+        if (overlayWindow == null) return;
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setBackground(Ui.card(this));
+        panel.setPadding(dp(18), dp(14), dp(18), dp(10));
+
+        TextView heading = new TextView(this);
+        heading.setText(title);
+        heading.setTextSize(17);
+        heading.setTypeface(null, android.graphics.Typeface.BOLD);
+        heading.setTextColor(ThemeManager.isDark(this)
+                ? android.graphics.Color.parseColor("#FF5D5D")
+                : android.graphics.Color.parseColor("#C62828"));
+        panel.addView(heading);
+
+        TextView body = new TextView(this);
+        body.setText(text);
+        body.setTextSize(13);
+        body.setTextColor(ThemeManager.muted(this));
+        body.setPadding(0, dp(6), 0, dp(6));
+        panel.addView(body);
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setGravity(Gravity.END);
+        Button allow = new Button(this);
+        allow.setText("继续使用");
+        allow.setAllCaps(false);
+        Ui.secondary(allow);
+        allow.setOnClickListener(v -> overlayAction("allow"));
+        Button block = new Button(this);
+        block.setText("立即断网");
+        block.setAllCaps(false);
+        Ui.secondary(block);
+        block.setTextColor(ThemeManager.isDark(this)
+                ? android.graphics.Color.parseColor("#FF7A7A")
+                : android.graphics.Color.parseColor("#C62828"));
+        block.setOnClickListener(v -> overlayAction("block"));
+        TextView close = new TextView(this);
+        close.setText("关闭");
+        close.setTextSize(13);
+        close.setTextColor(ThemeManager.muted(this));
+        close.setPadding(dp(12), dp(12), dp(12), dp(12));
+        close.setOnClickListener(v -> hideAlertOverlay());
+        actions.addView(allow);
+        actions.addView(block);
+        actions.addView(close);
+        panel.addView(actions);
+
+        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                getResources().getDisplayMetrics().widthPixels - dp(32),
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT);
+        lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        lp.y = dp(72);
+        try {
+            overlayWindow.addView(panel, lp);
+            overlayView = panel;
+        } catch (Exception e) {
+            overlayWindow = null;
+            overlayView = null;
+        }
+    }
+
+    private void overlayAction(String action) {
+        Profile p = ProfileStore.getActive(this);
+        hideAlertOverlay();
+        if (p == null) return;
+        new Thread(() -> {
+            try {
+                new ControlClient(p.controlUrl, p.controlToken).action(action);
+            } catch (Exception ignored) {
+            }
+        }).start();
+    }
+
+    private void hideAlertOverlay() {
+        if (overlayWindow != null && overlayView != null) {
+            try {
+                overlayWindow.removeView(overlayView);
+            } catch (Exception ignored) {
+            }
+        }
+        overlayWindow = null;
+        overlayView = null;
     }
 
     private void ensureTraffic(Profile profile) {
@@ -274,14 +420,23 @@ public class LinkService extends Service {
                         PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE))
                 .setOngoing(true)
                 .setOnlyAlertOnce(true);
-        if (!alert) builder.setSound(null).setVibrate(null);
+        if (alert) {
+            builder.setPriority(Notification.PRIORITY_HIGH)
+                    .setCategory(Notification.CATEGORY_ERROR)
+                    .setVibrate(new long[]{0, 250, 150, 250})
+                    .setSound(android.media.RingtoneManager.getDefaultUri(
+                            android.media.RingtoneManager.TYPE_NOTIFICATION));
+        } else if (!alert) {
+            builder.setSound(null).setVibrate(null);
+        }
         if (actions) {
             builder.addAction(new Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_stat_link), "继续使用",
                     actionPendingIntent("ALLOW", 1)).build());
             builder.addAction(new Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_stat_link), "立即断网",
                     actionPendingIntent("BLOCK", 2)).build());
         } else {
-            builder.addAction(new Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_stat_link), "重新检测",
+            builder.addAction(new Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_stat_link),
+                    checkingUi ? "检测中" : "重新检测",
                     actionPendingIntent("CHECK", 3)).build());
         }
         return builder.build();
@@ -319,13 +474,44 @@ public class LinkService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && ACTION_CHECK.equals(intent.getAction())) {
+            requestCheck();
+        }
         return START_STICKY;
+    }
+
+    private void requestCheck() {
+        if (!checking.compareAndSet(false, true)) return;
+        checkingUi = true;
+        notifySnapshot();
+        new Thread(() -> {
+            try {
+                Profile profile = ProfileStore.getActive(this);
+                if (profile != null) {
+                    new ControlClient(profile.controlUrl, profile.controlToken).check();
+                }
+            } catch (Exception e) {
+                AppLog.log("service", "check failed " + e.getMessage());
+            } finally {
+                checkingUi = false;
+                checking.set(false);
+                tick();
+            }
+        }, "OpenClashLink-Check").start();
+    }
+
+    private void notifySnapshot() {
+        String label = checkingUi ? "检测中" : "重新检测";
+        notifyOne(lastTitle, lastSpeedLine,
+                lastSpeedLine + "\n" + lastIpLine + "\n" + lastDnsLine,
+                lastActions, false);
     }
 
     @Override
     public void onDestroy() {
         if (scheduler != null) scheduler.shutdownNow();
         closeTraffic();
+        hideAlertOverlay();
         super.onDestroy();
     }
 

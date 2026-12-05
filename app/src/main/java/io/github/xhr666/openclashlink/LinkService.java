@@ -35,7 +35,7 @@ public class LinkService extends Service {
         createChannel();
         NotificationManager manager = getSystemService(NotificationManager.class);
         if (manager != null) manager.cancel(LEGACY_ALERT_ID);
-        startForegroundCompat(buildNotification("正在获取状态…", "OpenClash Link", false, false));
+        startForegroundCompat(buildNotification("OpenClash Link", "正在获取状态…", "正在获取状态…\nIP  —\nDNS  —", false, false));
         scheduler = Executors.newSingleThreadScheduledExecutor();
         scheduler.scheduleWithFixedDelay(this::tick, 0, 2, TimeUnit.SECONDS);
     }
@@ -48,7 +48,8 @@ public class LinkService extends Service {
         boolean alert = false;
 
         if (profile == null) {
-            notifyOne(title, text, false, false);
+            notifyOne(title, "下行 --   上行 --",
+                    "下行 --   上行 --\nIP  —\nDNS  —", false, false);
             return;
         }
 
@@ -146,11 +147,20 @@ public class LinkService extends Service {
 
         boolean newAlert = alert && !state.equals(lastAlertState);
         lastAlertState = alert ? state : "";
-        notifyOne(title, text, hasAction, newAlert);
+        String speedLine = downRate >= 0
+                ? "下行 " + formatRate(downRate) + "   上行 " + formatRate(upRate)
+                : "下行 --   上行 --";
+        String ipLine = status != null
+                ? "IP  " + (ip.isEmpty() ? "—" : ip + (loc.isEmpty() ? "" : "  " + loc))
+                : "IP  —";
+        String dnsLine = status != null
+                ? "DNS  " + (dns.isEmpty() ? "—" : dns)
+                : "DNS  —";
+        notifyOne(title, speedLine, speedLine + "\n" + ipLine + "\n" + dnsLine, hasAction, newAlert);
     }
 
-    private void notifyOne(String title, String text, boolean actions, boolean alert) {
-        Notification notification = buildNotification(text, title, actions, alert);
+    private void notifyOne(String title, String summary, String bigText, boolean actions, boolean alert) {
+        Notification notification = buildNotification(title, summary, bigText, actions, alert);
         NotificationManager manager = getSystemService(NotificationManager.class);
         if (manager != null) manager.notify(NOTIFICATION_ID, notification);
     }
@@ -161,13 +171,14 @@ public class LinkService extends Service {
         return String.format(Locale.US, "%.2f MB/s", bytesPerSecond / 1024 / 1024);
     }
 
-    private Notification buildNotification(String text, String title, boolean actions, boolean alert) {
+    private Notification buildNotification(String title, String summary, String bigText,
+                                           boolean actions, boolean alert) {
         Intent open = new Intent(this, ControlActivity.class);
         open.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         Notification.Builder builder = new Notification.Builder(this, CHANNEL_ID)
                 .setContentTitle(title)
-                .setContentText(text)
-                .setStyle(new Notification.BigTextStyle().bigText(text))
+                .setContentText(summary)
+                .setStyle(new Notification.BigTextStyle().bigText(bigText))
                 .setSmallIcon(R.drawable.ic_stat_link)
                 .setContentIntent(PendingIntent.getActivity(this, 0, open,
                         PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE))

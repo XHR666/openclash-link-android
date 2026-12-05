@@ -95,3 +95,6 @@ Live fail-closed test (2026-12-05, with watchdog):
 
 Remaining UI coverage: notification action tap was observed as two actions
 but not tapped; full action integration is covered by the same allow API.
+
+Three-line notification was visually verified on 2026-12-05:
+`下行 ... 上行 ...` / `IP ...` / `DNS ...`, exactly one app notification.

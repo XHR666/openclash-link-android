@@ -39,6 +39,7 @@ public class ProfilesActivity extends Activity {
     private SkeletonView skeleton;
     private int generation = 0;
     private int probePending = 0;
+    private boolean hasLoaded = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -51,7 +52,7 @@ public class ProfilesActivity extends Activity {
         skeleton = findViewById(R.id.profilesSkeleton);
         refreshLayout.setColorSchemeColors(Color.parseColor("#4F8CFF"));
         refreshLayout.setProgressBackgroundColorSchemeColor(Color.parseColor("#141A22"));
-        refreshLayout.setOnRefreshListener(this::refresh);
+        refreshLayout.setOnRefreshListener(() -> refresh(true));
         Ui.primary(findViewById(R.id.addProfileButton));
         findViewById(R.id.addProfileButton).setOnClickListener(v -> openEdit(null));
     }
@@ -59,7 +60,7 @@ public class ProfilesActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        refresh();
+        refresh(!hasLoaded);
     }
 
     private void openEdit(String profileId) {
@@ -71,17 +72,26 @@ public class ProfilesActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == REQ_EDIT && resultCode == RESULT_OK) refresh();
+        if (requestCode == REQ_EDIT && resultCode == RESULT_OK) refresh(false);
     }
 
     private void refresh() {
+        refresh(true);
+    }
+
+    private void refresh(boolean showSkeleton) {
         profiles.clear();
         profiles.addAll(ProfileStore.load(this));
         container.removeAllViews();
         emptyText.setVisibility(profiles.isEmpty() ? View.VISIBLE : View.GONE);
-        skeleton.setVisibility(View.VISIBLE);
-        skeleton.start();
-        refreshLayout.setRefreshing(true);
+        if (showSkeleton || !hasLoaded) {
+            skeleton.setVisibility(View.VISIBLE);
+            skeleton.start();
+        } else {
+            skeleton.setVisibility(View.GONE);
+            skeleton.stop();
+        }
+        refreshLayout.setRefreshing(showSkeleton || !hasLoaded);
         final int gen = ++generation;
         probePending = profiles.size();
         if (probePending == 0) finishLoading();
@@ -93,6 +103,7 @@ public class ProfilesActivity extends Activity {
             container.addView(card, lp);
             probe(p, card, gen);
         }
+        hasLoaded = true;
     }
 
     private void finishLoading() {

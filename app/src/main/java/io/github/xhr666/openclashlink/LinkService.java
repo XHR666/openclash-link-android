@@ -81,7 +81,18 @@ public class LinkService extends Service {
         if (manager != null) manager.cancel(LEGACY_ALERT_ID);
         startForegroundCompat(buildNotification("OpenClash Link", "正在获取状态…", "正在获取状态…\nIP  —\nDNS  —", false, false));
         scheduler = Executors.newSingleThreadScheduledExecutor();
-        scheduler.scheduleWithFixedDelay(this::tick, 0, 2, TimeUnit.SECONDS);
+        scheduler.scheduleWithFixedDelay(this::safeTick, 0, 2, TimeUnit.SECONDS);
+    }
+
+    private void safeTick() {
+        try {
+            tick();
+        } catch (Throwable t) {
+            android.util.Log.e("OpenClashLink", "tick failed", t);
+            AppLog.log("service", "tick failed: " + t);
+        } finally {
+            checking.set(false);
+        }
     }
 
     private void tick() {
@@ -212,6 +223,8 @@ public class LinkService extends Service {
             text = "↓ " + formatRate(downRate) + "  ↑ " + formatRate(upRate) + "  " + text;
         }
 
+        android.util.Log.i("OpenClashLink", "tick state=" + state + " alert=" + alert
+                + " direct=" + direct + " blocked=" + (status != null && status.optBoolean("blocked")));
         boolean newAlert = alert && !state.equals(lastAlertState);
         lastAlertState = alert ? state : "";
         if (newAlert) {

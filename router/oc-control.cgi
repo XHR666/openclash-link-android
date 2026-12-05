@@ -115,7 +115,12 @@ case "$action" in
     ;;
   direct_on)
     mkdir -p /tmp/oc-direct
-    uci_get openclash.config.proxy_mode > /tmp/oc-direct/proxy_mode
+    current_mode=$(uci_get openclash.config.proxy_mode)
+    if [ "$current_mode" = "direct" ]; then
+      [ -f /tmp/oc-direct/proxy_mode ] || echo rule > /tmp/oc-direct/proxy_mode
+    else
+      echo "$current_mode" > /tmp/oc-direct/proxy_mode
+    fi
     uci_get openclash.config.en_mode > /tmp/oc-direct/en_mode
     uci_get openclash.config.operation_mode > /tmp/oc-direct/operation_mode
     touch /tmp/oc-direct.active
@@ -128,7 +133,9 @@ case "$action" in
     ;;
   direct_off)
     if [ -f /tmp/oc-direct/proxy_mode ]; then
-      uci set openclash.config.proxy_mode="$(cat /tmp/oc-direct/proxy_mode)"
+      restore_mode=$(cat /tmp/oc-direct/proxy_mode)
+      [ "$restore_mode" = "direct" ] && restore_mode=rule
+      uci set openclash.config.proxy_mode="$restore_mode"
     else
       uci set openclash.config.proxy_mode=rule
     fi

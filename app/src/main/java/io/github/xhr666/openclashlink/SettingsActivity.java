@@ -1,18 +1,34 @@
 package io.github.xhr666.openclashlink;
 
 import android.app.Activity;
+import android.app.Dialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.ContentValues;
+import android.content.Context;
 import android.content.Intent;
+import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
+import android.provider.Settings;
+import android.os.Build;
 import android.os.Bundle;
+import android.provider.MediaStore;
+import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
-import java.io.File;
-import java.io.FileInputStream;
 import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
@@ -23,27 +39,227 @@ public class SettingsActivity extends Activity {
     private static final String REPO = "https://github.com/XHR666/openclash-link-android";
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private TextView updateStatus;
-    private TextView logText;
+    private TextView logAnr;
+    private TextView logRuntime;
+    private TextView logCrash;
     private String releaseUrl = REPO + "/releases";
+    private String pendingExportType;
+    private String pendingExportContent;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_settings);
         Ui.applyInsets(this, findViewById(R.id.settingsScroll));
+        ThemeManager.applyViewTheme(this, findViewById(R.id.settingsRoot));
         updateStatus = findViewById(R.id.updateStatus);
-        logText = findViewById(R.id.logText);
+        logAnr = findViewById(R.id.logAnr);
+        logRuntime = findViewById(R.id.logRuntime);
+        logCrash = findViewById(R.id.logCrash);
         String version = "1.3.0";
         try {
             version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Exception ignored) {
         }
         ((TextView) findViewById(R.id.versionText)).setText("OpenClash Link  " + version);
+
         findViewById(R.id.settingsBack).setOnClickListener(v -> finish());
         findViewById(R.id.checkUpdateButton).setOnClickListener(v -> checkUpdate());
-        findViewById(R.id.refreshLogButton).setOnClickListener(v -> loadLog());
+        findViewById(R.id.overlayButton).setOnClickListener(v -> {
+            try {
+                startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:" + getPackageName())));
+            } catch (Exception ignored) {
+            }
+        });
         findViewById(R.id.githubButton).setOnClickListener(v -> open(releaseUrl));
-        loadLog();
+        logAnr.setOnClickListener(v -> showLogSheet(AppLog.ANR));
+        logRuntime.setOnClickListener(v -> showLogSheet(AppLog.RUNTIME));
+        logCrash.setOnClickListener(v -> showLogSheet(AppLog.CRASH));
+        findViewById(R.id.themeSystem).setOnClickListener(v -> ThemeManager.setMode(this, ThemeManager.SYSTEM));
+        findViewById(R.id.themeLight).setOnClickListener(v -> ThemeManager.setMode(this, ThemeManager.LIGHT));
+        findViewById(R.id.themeDark).setOnClickListener(v -> ThemeManager.setMode(this, ThemeManager.DARK));
+        refreshLogSummaries();
+        refreshThemeSelection();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        TextView overlay = findViewById(R.id.overlayStatus);
+        overlay.setText(Settings.canDrawOverlays(this)
+                ? "已允许在其他应用上显示"
+                : "未允许悬浮提醒");
+    }
+
+    private void refreshLogSummaries() {
+        logAnr.setText("ANR 日志\n" + sizeText(AppLog.ANR) + "  点击查看");
+        logRuntime.setText("请求与运行日志\n" + sizeText(AppLog.RUNTIME) + "  点击查看");
+        logCrash.setText("崩溃日志\n" + sizeText(AppLog.CRASH) + "  点击查看");
+    }
+
+    private String sizeText(String type) {
+        long n = AppLog.size(type);
+        if (n <= 0) return "暂无记录";
+        if (n < 1024) return n + " B";
+        return String.format(java.util.Locale.US, "%.1f KB", n / 1024.0);
+    }
+
+    private void refreshThemeSelection() {
+        int mode = ThemeManager.getMode(this);
+        styleTheme(findViewById(R.id.themeSystem), mode == ThemeManager.SYSTEM);
+        styleTheme(findViewById(R.id.themeLight), mode == ThemeManager.LIGHT);
+        styleTheme(findViewById(R.id.themeDark), mode == ThemeManager.DARK);
+    }
+
+    private void styleTheme(TextView view, boolean selected) {
+        if (selected) {
+            view.setBackgroundResource(R.drawable.bg_segment_selected);
+            view.setTextColor(Color.WHITE);
+        } else if (ThemeManager.isDark(this)) {
+            view.setBackgroundResource(R.drawable.bg_segment);
+            view.setTextColor(ThemeManager.text(this));
+        } else {
+            view.setBackground(ThemeManager.lightSecondary(this));
+            view.setTextColor(ThemeManager.text(this));
+        }
+    }
+
+    private void showLogSheet(String type) {
+        String content = AppLog.read(type);
+        Dialog dialog = new Dialog(this);
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setBackground(Ui.card(this));
+        panel.setPadding(Ui.dp(this, 16), Ui.dp(this, 14), Ui.dp(this, 16), Ui.dp(this, 12));
+
+        TextView title = new TextView(this);
+        title.setText(AppLog.title(type));
+        title.setTextSize(18);
+        title.setTextColor(getColor(R.color.text));
+        title.setTypeface(null, android.graphics.Typeface.BOLD);
+        panel.addView(title);
+
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout logList = new LinearLayout(this);
+        logList.setOrientation(LinearLayout.VERTICAL);
+        String[] entries = content.split("\n-----\n");
+        for (String entry : entries) {
+            if (entry.trim().isEmpty()) continue;
+            TextView block = new TextView(this);
+            block.setText(entry.trim());
+            block.setTextSize(12);
+            block.setTextColor(ThemeManager.muted(this));
+            block.setTypeface(android.graphics.Typeface.MONOSPACE);
+            block.setTextIsSelectable(true);
+            block.setPadding(Ui.dp(this, 10), Ui.dp(this, 10),
+                    Ui.dp(this, 10), Ui.dp(this, 10));
+            block.setBackground(ThemeManager.isDark(this)
+                    ? Ui.card(this) : ThemeManager.lightSecondary(this));
+            LinearLayout.LayoutParams blockLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            blockLp.bottomMargin = Ui.dp(this, 6);
+            logList.addView(block, blockLp);
+        }
+        if (logList.getChildCount() == 0) {
+            TextView empty = new TextView(this);
+            empty.setText("暂无日志");
+            empty.setTextColor(ThemeManager.muted(this));
+            logList.addView(empty);
+        }
+        scroll.addView(logList);
+        panel.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setGravity(Gravity.END);
+        TextView export = action("导出文件", v -> {
+            dialog.dismiss();
+            exportLog(type, content);
+        });
+        TextView copy = action("复制", v -> {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) cm.setPrimaryClip(ClipData.newPlainText(AppLog.title(type), content));
+            Toast.makeText(this, "已复制", Toast.LENGTH_SHORT).show();
+        });
+        actions.addView(export);
+        actions.addView(copy);
+        panel.addView(actions);
+
+        dialog.setContentView(panel);
+        ThemeManager.applyViewTheme(this, panel);
+        Window window = dialog.getWindow();
+        if (window != null) {
+            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            int height = (int) (getResources().getDisplayMetrics().heightPixels * 0.72f);
+            window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, height);
+            window.setGravity(Gravity.BOTTOM);
+            WindowManager.LayoutParams lp = window.getAttributes();
+            lp.dimAmount = 0.55f;
+            window.setAttributes(lp);
+            window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+        }
+        dialog.show();
+    }
+
+    private TextView action(String text, View.OnClickListener listener) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextSize(14);
+        tv.setTextColor(getColor(R.color.accent));
+        tv.setPadding(Ui.dp(this, 12), Ui.dp(this, 12), Ui.dp(this, 12), Ui.dp(this, 12));
+        tv.setOnClickListener(listener);
+        return tv;
+    }
+
+    private void exportLog(String type, String content) {
+        if (Build.VERSION.SDK_INT >= 29) {
+            try {
+                ContentValues cv = new ContentValues();
+                cv.put(MediaStore.Downloads.DISPLAY_NAME, AppLog.fileName(type));
+                cv.put(MediaStore.Downloads.MIME_TYPE, "text/plain");
+                cv.put(MediaStore.Downloads.RELATIVE_PATH,
+                        android.os.Environment.DIRECTORY_DOWNLOADS + "/OpenClashLink");
+                cv.put(MediaStore.Downloads.IS_PENDING, 1);
+                Uri uri = getContentResolver().insert(
+                        MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+                if (uri == null) throw new IllegalStateException("无法创建文件");
+                try (OutputStream os = getContentResolver().openOutputStream(uri)) {
+                    if (os == null) throw new IllegalStateException("无法写入");
+                    os.write(content.getBytes(StandardCharsets.UTF_8));
+                }
+                cv.clear();
+                cv.put(MediaStore.Downloads.IS_PENDING, 0);
+                getContentResolver().update(uri, cv, null, null);
+                Toast.makeText(this, "已导出到 Download/OpenClashLink", Toast.LENGTH_LONG).show();
+            } catch (Exception e) {
+                Toast.makeText(this, "导出失败：" + e.getMessage(), Toast.LENGTH_LONG).show();
+            }
+        } else {
+            pendingExportType = type;
+            pendingExportContent = content;
+            Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("text/plain")
+                    .putExtra(Intent.EXTRA_TITLE, AppLog.fileName(type));
+            startActivityForResult(i, 7);
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == 7 && resultCode == RESULT_OK && data != null
+                && data.getData() != null && pendingExportContent != null) {
+            try (OutputStream os = getContentResolver().openOutputStream(data.getData())) {
+                if (os != null) os.write(pendingExportContent.getBytes(StandardCharsets.UTF_8));
+                Toast.makeText(this, "已导出", Toast.LENGTH_SHORT).show();
+            } catch (Exception e) {
+                Toast.makeText(this, "导出失败：" + e.getMessage(), Toast.LENGTH_LONG).show();
+            }
+        }
+        pendingExportType = null;
+        pendingExportContent = null;
     }
 
     private void checkUpdate() {
@@ -85,28 +301,8 @@ public class SettingsActivity extends Activity {
             runOnUiThread(() -> {
                 updateStatus.setText(finalMsg);
                 findViewById(R.id.checkUpdateButton).setEnabled(true);
-                updateStatus.setOnClickListener(v -> open(releaseUrl));
             });
         });
-    }
-
-    private void loadLog() {
-        File f = new File(getFilesDir(), "crash.log");
-        if (!f.exists() || f.length() == 0) {
-            logText.setText("暂无崩溃日志\n\n控制器/路由器运行日志请在 LeakGuard 状态中查看。");
-            return;
-        }
-        StringBuilder sb = new StringBuilder();
-        try (BufferedReader r = new BufferedReader(new InputStreamReader(
-                new FileInputStream(f), StandardCharsets.UTF_8))) {
-            String line;
-            while ((line = r.readLine()) != null) sb.append(line).append('\n');
-        } catch (Exception e) {
-            sb.append("读取失败：").append(e.getMessage());
-        }
-        String text = sb.toString();
-        if (text.length() > 12000) text = text.substring(text.length() - 12000);
-        logText.setText(text);
     }
 
     private void open(String url) {

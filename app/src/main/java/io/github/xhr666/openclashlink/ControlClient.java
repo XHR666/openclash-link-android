@@ -58,6 +58,7 @@ public class ControlClient {
                 while ((line = reader.readLine()) != null) sb.append(line).append('\n');
             }
         }
+        AppLog.log("control", action + " -> " + code);
         if (code < 200 || code >= 300) throw new IllegalStateException("HTTP " + code + ": " + sb);
         JSONObject obj = new JSONObject(sb.toString());
         if (!obj.optBoolean("ok", false)) {
@@ -78,7 +79,43 @@ public class ControlClient {
         return get("set", key, value);
     }
 
+    public JSONObject runMode(String mode) throws Exception {
+        return get("run_mode", "value", mode);
+    }
+
     public JSONObject action(String action) throws Exception {
         return get(action);
+    }
+
+    public JSONObject saveConfig(String name, String yaml) throws Exception {
+        if (!isConfigured()) throw new IllegalStateException("LeakGuard 控制端未配置");
+        if (yaml == null || yaml.length() < 16) throw new IllegalArgumentException("配置内容为空");
+        String url = baseUrl + "?t=" + URLEncoder.encode(token, "UTF-8")
+                + "&action=config_save&name=" + URLEncoder.encode(name, "UTF-8");
+        HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+        conn.setConnectTimeout(10000);
+        conn.setReadTimeout(45000);
+        conn.setRequestMethod("POST");
+        conn.setDoOutput(true);
+        conn.setRequestProperty("Content-Type", "text/yaml; charset=utf-8");
+        byte[] body = yaml.getBytes(StandardCharsets.UTF_8);
+        conn.setFixedLengthStreamingMode(body.length);
+        try (java.io.OutputStream os = conn.getOutputStream()) {
+            os.write(body);
+        }
+        int code = conn.getResponseCode();
+        InputStream input = code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream();
+        StringBuilder sb = new StringBuilder();
+        if (input != null) {
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) sb.append(line).append('\n');
+            }
+        }
+        AppLog.log("control", "config_save " + name + " -> " + code);
+        if (code < 200 || code >= 300) throw new IllegalStateException("HTTP " + code + ": " + sb);
+        JSONObject obj = new JSONObject(sb.toString());
+        if (!obj.optBoolean("ok", false)) throw new IllegalStateException(obj.optString("error", "保存失败"));
+        return obj;
     }
 }

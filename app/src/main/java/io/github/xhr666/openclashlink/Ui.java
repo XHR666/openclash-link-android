@@ -71,7 +71,7 @@ public final class Ui {
         if (!ThemeManager.isDark(context)) return ThemeManager.lightCard(context);
         GradientDrawable d = new GradientDrawable();
         d.setColor(Color.parseColor("#141A22"));
-        d.setCornerRadius(dp(context, 18));
+        d.setCornerRadius(dp(context, 16));
         d.setStroke(dp(context, 1), Color.parseColor("#26313D"));
         return d;
     }

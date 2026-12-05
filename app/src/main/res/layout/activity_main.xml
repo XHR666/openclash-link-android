@@ -19,16 +19,17 @@
             android:paddingTop="10dp"
             android:paddingRight="16dp">
 
-            <TextView
-                android:id="@+id/backButton"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
-                android:clickable="true"
-                android:focusable="true"
-                android:gravity="center"
-                android:text="‹"
-                android:textColor="#E8EEF6"
-                android:textSize="30sp" />
+            <ImageView
+                    android:id="@+id/backButton"
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
+                    android:background="?android:attr/selectableItemBackgroundBorderless"
+                    android:clickable="true"
+                    android:contentDescription="返回"
+                    android:focusable="true"
+                    android:padding="8dp"
+                    android:src="@drawable/ic_back"
+                    android:tint="#E8EEF6" />
 
             <LinearLayout
                 android:layout_width="0dp"

@@ -76,6 +76,13 @@ public final class AppLog {
         return dir == null ? 0 : file(type).length();
     }
 
+    public static synchronized void clearAll() {
+        if (dir == null) return;
+        for (String f : new String[]{"anr.log", "runtime.log", "runtime.log.1", "crash.log"}) {
+            try { new File(dir, f).delete(); } catch (Exception ignored) {}
+        }
+    }
+
     public static String title(String type) {
         if (ANR.equals(type)) return "ANR 日志";
         if (CRASH.equals(type)) return "崩溃日志";

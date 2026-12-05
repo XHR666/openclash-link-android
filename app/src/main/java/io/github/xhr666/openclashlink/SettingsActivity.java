@@ -50,7 +50,7 @@ public class SettingsActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_settings);
-        Ui.applyInsets(this, findViewById(R.id.settingsScroll));
+        Ui.applyInsets(this, findViewById(R.id.settingsRoot));
         ThemeManager.applyViewTheme(this, findViewById(R.id.settingsRoot));
         updateStatus = findViewById(R.id.updateStatus);
         logAnr = findViewById(R.id.logAnr);
@@ -73,6 +73,15 @@ public class SettingsActivity extends Activity {
             }
         });
         findViewById(R.id.githubButton).setOnClickListener(v -> open(releaseUrl));
+        findViewById(R.id.clearLogsButton).setOnClickListener(v -> {
+            AppLog.clearAll();
+            refreshLogSummaries();
+            NoticeBar.show(this, "日志已清空");
+        });
+        findViewById(R.id.clearCacheButton).setOnClickListener(v -> {
+            deleteTree(getCacheDir());
+            NoticeBar.show(this, "应用缓存已清理");
+        });
         logAnr.setOnClickListener(v -> showLogSheet(AppLog.ANR));
         logRuntime.setOnClickListener(v -> showLogSheet(AppLog.RUNTIME));
         logCrash.setOnClickListener(v -> showLogSheet(AppLog.CRASH));
@@ -303,6 +312,13 @@ public class SettingsActivity extends Activity {
                 findViewById(R.id.checkUpdateButton).setEnabled(true);
             });
         });
+    }
+
+    private void deleteTree(java.io.File file) {
+        if (file == null || !file.exists()) return;
+        java.io.File[] children = file.listFiles();
+        if (children != null) for (java.io.File c : children) deleteTree(c);
+        file.delete();
     }
 
     private void open(String url) {

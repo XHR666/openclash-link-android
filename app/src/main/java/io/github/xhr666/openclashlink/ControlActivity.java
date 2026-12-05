@@ -27,6 +27,7 @@ import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -104,6 +105,8 @@ public class ControlActivity extends Activity {
     private String lastDnsDisplay = "DNS: —";
     private BroadcastReceiver leakReceiver;
     private Dialog leakDialog;
+    private android.os.CountDownTimer runModeTimer;
+    private Dialog runModeDialog;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -462,17 +465,104 @@ public class ControlActivity extends Activity {
 
     private void doApplyRunMode(String mode, String label) {
         setBusy(true, "正在切换到 " + label + "…");
+        if ("tun".equals(mode) || "mixed".equals(mode)) {
+            showRunModeProgress(mode, label);
+        }
         executor.execute(() -> {
             try {
                 control.runMode(mode);
                 main.postDelayed(() -> {
                     loadControlStatus();
-                    setBusy(false, label + " 已提交，正在重建配置");
+                    if (!"tun".equals(mode) && !"mixed".equals(mode)) {
+                        setBusy(false, label + " 已提交，正在重建配置");
+                    }
                 }, 1800);
             } catch (Exception e) {
-                main.post(() -> setBusy(false, label + " 切换失败：" + e.getMessage()));
+                main.post(() -> {
+                    dismissRunModeProgress();
+                    setBusy(false, label + " 切换失败：" + friendlyError(e));
+                });
             }
         });
+    }
+
+    private void showRunModeProgress(String mode, String label) {
+        dismissRunModeProgress();
+        final Dialog dialog = new Dialog(this);
+        runModeDialog = dialog;
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setBackground(Ui.card(this));
+        int p = dp(18);
+        panel.setPadding(p, p, p, p);
+        TextView title = new TextView(this);
+        title.setText(label + " 启动中");
+        title.setTextSize(17);
+        title.setTextColor(ThemeManager.text(this));
+        title.setTypeface(null, android.graphics.Typeface.BOLD);
+        panel.addView(title);
+        TextView body = new TextView(this);
+        body.setText("正在重建 OpenClash 配置，并等待 utun。");
+        body.setTextSize(13);
+        body.setTextColor(ThemeManager.muted(this));
+        body.setPadding(0, dp(6), 0, dp(6));
+        panel.addView(body);
+        TextView countdown = new TextView(this);
+        countdown.setTextSize(14);
+        countdown.setTextColor(ThemeManager.accent(this));
+        countdown.setText("自动回滚倒计时  55s");
+        panel.addView(countdown);
+        ProgressBar progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        progress.setMax(55);
+        progress.setProgress(55);
+        progress.setProgressDrawable(getDrawable(R.drawable.progress_green));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(4));
+        lp.topMargin = dp(10);
+        panel.addView(progress, lp);
+        dialog.setContentView(panel);
+        dialog.setCancelable(false);
+        ThemeManager.applyViewTheme(this, panel);
+        Window window = dialog.getWindow();
+        if (window != null) {
+            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            window.setGravity(android.view.Gravity.BOTTOM);
+        }
+        dialog.show();
+        runModeTimer = new android.os.CountDownTimer(55000, 1000) {
+            @Override public void onTick(long remaining) {
+                int sec = (int) Math.ceil(remaining / 1000.0);
+                countdown.setText("自动回滚倒计时  " + sec + "s");
+                progress.setProgress(sec);
+            }
+            @Override public void onFinish() {
+                countdown.setText("等待回滚/确认状态…");
+                progress.setProgress(0);
+                loadControlStatus();
+                setBusy(false, label + " 55 秒窗口结束，正在确认状态");
+                dismissRunModeProgress();
+            }
+        }.start();
+    }
+
+    private void dismissRunModeProgress() {
+        if (runModeTimer != null) {
+            runModeTimer.cancel();
+            runModeTimer = null;
+        }
+        if (runModeDialog != null) {
+            try { runModeDialog.dismiss(); } catch (Exception ignored) {}
+            runModeDialog = null;
+        }
+    }
+
+    private String friendlyError(Exception e) {
+        String m = e.getMessage();
+        if (m == null) return e.getClass().getSimpleName();
+        if (m.contains("Software caused connection abort")) return "控制器连接被重置，请重试";
+        return m;
     }
 
     private void bindActions() {
@@ -1068,10 +1158,16 @@ public class ControlActivity extends Activity {
             mismatch = true;
         }
         if (mismatch && !"BLOCKED".equalsIgnoreCase(state)) {
-            leakStatus.setText("状态：不一致" + (dryRun ? "  DRY-RUN" : ""));
+            leakStatus.setText("基础状态：不一致" + (dryRun ? "  DRY-RUN" : ""));
+        } else if ("OK".equalsIgnoreCase(state) || "ALLOWED".equalsIgnoreCase(state)) {
+            leakStatus.setText("基础状态：IP/DNS 一致" + (dryRun ? "  DRY-RUN" : ""));
         } else {
             leakStatus.setText("状态：" + state + (dryRun ? "  DRY-RUN" : ""));
         }
+        boolean showLeakActions = mismatch || "BLOCKED".equalsIgnoreCase(state)
+                || "LEAK".equalsIgnoreCase(state) || "MISMATCH".equalsIgnoreCase(state);
+        findViewById(R.id.allowButton).setVisibility(showLeakActions ? View.VISIBLE : View.GONE);
+        findViewById(R.id.blockButton).setVisibility(showLeakActions ? View.VISIBLE : View.GONE);
         if (mismatch) {
             leakStatus.setTextColor(Color.parseColor("#F2B84B"));
         } else if ("OK".equalsIgnoreCase(state) || "ALLOWED".equalsIgnoreCase(state)) {
@@ -1107,10 +1203,18 @@ public class ControlActivity extends Activity {
 
     private void startLocalDiagnostics(String egressIp) {
         webRtcStatus.setText("WebRTC: 检测中…");
+        webRtcStatus.setTextColor(ThemeManager.muted(this));
         stunStatus.setText("STUN: 检测中…");
+        stunStatus.setTextColor(ThemeManager.muted(this));
         purityStatus.setText("IP 纯净度: 检测中…");
+        purityStatus.setTextColor(ThemeManager.muted(this));
         sitesStatus.setText("正在检测 GitHub / Google / YouTube / HuggingFace…");
         sitesContainer.removeAllViews();
+        main.postDelayed(() -> {
+            if (sitesStatus.getText().toString().startsWith("正在检测")) {
+                sitesStatus.setText("站点检测超时，请稍后重试");
+            }
+        }, 15000);
         final String ip = egressIp == null ? "" : egressIp;
         WebRtcProbe.run(this, (ips, error) -> {
             if (error != null) {
@@ -1125,6 +1229,7 @@ public class ControlActivity extends Activity {
             else if (!leak.isEmpty()) {
                 webRtcStatus.setText("WebRTC: 泄漏 " + leak);
                 webRtcStatus.setTextColor(Color.parseColor("#FF5D5D"));
+                NoticeBar.show(ControlActivity.this, "检测到 WebRTC 泄漏：" + leak);
             } else {
                 webRtcStatus.setText("WebRTC: 与出口一致");
                 webRtcStatus.setTextColor(Color.parseColor("#35D07F"));
@@ -1136,6 +1241,7 @@ public class ControlActivity extends Activity {
             } else if (!ip.isEmpty() && !mapped.equals(ip)) {
                 stunStatus.setText("STUN: 泄漏 " + mapped);
                 stunStatus.setTextColor(Color.parseColor("#FF5D5D"));
+                NoticeBar.show(ControlActivity.this, "检测到 STUN 泄漏：" + mapped);
             } else {
                 stunStatus.setText("STUN: 与出口一致");
                 stunStatus.setTextColor(Color.parseColor("#35D07F"));
@@ -1152,6 +1258,7 @@ public class ControlActivity extends Activity {
                         + (bad > 0 ? "  " + bad + " 个命中" : "  未命中") + "  点击查看");
                 purityStatus.setTextColor(bad > 0
                         ? Color.parseColor("#F2B84B") : ThemeManager.muted(this));
+                if (bad > 0) NoticeBar.show(ControlActivity.this, "IP 纯净度有 " + bad + " 个命中，点击查看");
             });
         });
         diagnosticsExecutor.execute(() -> {
@@ -1222,7 +1329,7 @@ public class ControlActivity extends Activity {
             return;
         }
         if (!checkInFlight.compareAndSet(false, true)) return;
-        Button checkButton = findViewById(R.id.checkButton);
+        TextView checkButton = findViewById(R.id.checkButton);
         checkButton.setEnabled(false);
         checkButton.setText("检测中…");
         statusText.setText("检测中…");
@@ -1333,6 +1440,7 @@ public class ControlActivity extends Activity {
     protected void onDestroy() {
         executor.shutdownNow();
         diagnosticsExecutor.shutdownNow();
+        dismissRunModeProgress();
         super.onDestroy();
     }
 }

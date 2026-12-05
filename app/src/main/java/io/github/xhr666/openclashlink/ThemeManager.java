@@ -62,7 +62,7 @@ public final class ThemeManager {
     public static GradientDrawable lightCard(Context c) {
         GradientDrawable d = new GradientDrawable();
         d.setColor(surface(c));
-        d.setCornerRadius(Ui.dp(c, 18));
+        d.setCornerRadius(Ui.dp(c, 16));
         d.setStroke(Ui.dp(c, 1), line(c));
         return d;
     }
@@ -70,7 +70,7 @@ public final class ThemeManager {
     public static GradientDrawable lightSecondary(Context c) {
         GradientDrawable d = new GradientDrawable();
         d.setColor(Color.parseColor("#EEF3F8"));
-        d.setCornerRadius(Ui.dp(c, 14));
+        d.setCornerRadius(Ui.dp(c, 12));
         d.setStroke(Ui.dp(c, 1), line(c));
         return d;
     }
@@ -130,6 +130,8 @@ public final class ThemeManager {
                     tv.setTextColor(text(a));
                 }
             }
+        } else if (v instanceof android.widget.ImageView) {
+            ((android.widget.ImageView) v).setColorFilter(text(a));
         } else if (v instanceof LinearLayout && v.getBackground() != null
                 && v.getId() != R.id.profilesRoot && v.getId() != R.id.controlRoot
                 && v.getId() != R.id.editRoot && v.getId() != R.id.settingsRoot) {

@@ -5,31 +5,23 @@
     android:layout_height="match_parent"
     android:background="@drawable/bg_app">
 
-    <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
-        android:id="@+id/profilesRefresh"
+    <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="match_parent">
-
-        <ScrollView
-            android:id="@+id/profilesScroll"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:clipToPadding="false"
-            android:fillViewport="true">
+        android:layout_height="match_parent"
+        android:orientation="vertical">
 
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical"
             android:paddingLeft="20dp"
-            android:paddingTop="18dp"
+            android:paddingTop="6dp"
             android:paddingRight="20dp"
-            android:paddingBottom="28dp">
+            android:paddingBottom="10dp">
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
@@ -39,7 +31,7 @@
                     android:layout_weight="1"
                     android:text="已配对设备"
                     android:textColor="#E8EEF6"
-                    android:textSize="30sp"
+                    android:textSize="28sp"
                     android:textStyle="bold" />
 
                 <TextView
@@ -59,59 +51,75 @@
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
+                android:layout_marginTop="4dp"
                 android:text="选择要打开控制界面的路由器，状态会在后台检测。"
                 android:textColor="#93A1B3"
-                android:textSize="14sp"
-                android:lineSpacingExtra="3dp" />
-
-            <LinearLayout
-                android:id="@+id/profilesContainer"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="22dp"
-                android:orientation="vertical" />
-
-            <TextView
-                android:id="@+id/emptyText"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:paddingTop="36dp"
-                android:paddingBottom="36dp"
-                android:gravity="center"
-                android:text="还没有设备\n点击下方添加，先测通再保存"
-                android:textColor="#5B6B7D"
-                android:textSize="14sp"
-                android:lineSpacingExtra="6dp"
-                android:visibility="gone" />
-
-            <Button
-                android:id="@+id/addProfileButton"
-                android:layout_width="match_parent"
-                android:layout_height="56dp"
-                android:layout_marginTop="20dp"
-                android:background="@drawable/bg_primary"
-                android:text="添加设备"
-                android:textColor="#FFFFFF"
-                android:textSize="16sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="14dp"
-                android:gravity="center"
-                android:text="控制器与 LeakGuard Token 会在添加时验证"
-                android:textColor="#5B6B7D"
-                android:textSize="12sp" />
+                android:textSize="13sp"
+                android:lineSpacingExtra="2dp" />
         </LinearLayout>
-        </ScrollView>
-    </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
 
-    <io.github.xhr666.openclashlink.SkeletonView
-        android:id="@+id/profilesSkeleton"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:background="@drawable/bg_app"
-        android:visibility="gone" />
+        <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+            android:id="@+id/profilesRefresh"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1">
+
+            <ScrollView
+                android:id="@+id/profilesScroll"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:clipToPadding="false"
+                android:fillViewport="true">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:paddingLeft="20dp"
+                    android:paddingTop="12dp"
+                    android:paddingRight="20dp"
+                    android:paddingBottom="28dp">
+
+                    <LinearLayout
+                        android:id="@+id/profilesContainer"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical" />
+
+                    <TextView
+                        android:id="@+id/emptyText"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:paddingTop="36dp"
+                        android:paddingBottom="36dp"
+                        android:gravity="center"
+                        android:text="还没有设备\n点击下方添加，先测通再保存"
+                        android:textColor="#5B6B7D"
+                        android:textSize="14sp"
+                        android:lineSpacingExtra="6dp"
+                        android:visibility="gone" />
+
+                    <Button
+                        android:id="@+id/addProfileButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="56dp"
+                        android:layout_marginTop="20dp"
+                        android:background="@drawable/bg_primary"
+                        android:text="添加设备"
+                        android:textColor="#FFFFFF"
+                        android:textSize="16sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="14dp"
+                        android:gravity="center"
+                        android:text="控制器与 LeakGuard Token 会在添加时验证"
+                        android:textColor="#5B6B7D"
+                        android:textSize="12sp" />
+                </LinearLayout>
+            </ScrollView>
+        </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
+    </LinearLayout>
 </FrameLayout>

@@ -19,6 +19,7 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.Button;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -51,13 +52,14 @@ public class ProfilesActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_profiles);
-        Ui.applyInsets(this, findViewById(R.id.profilesScroll));
+        Ui.applyInsets(this, findViewById(R.id.profilesRoot));
         ThemeManager.applyViewTheme(this, findViewById(R.id.profilesRoot));
         container = findViewById(R.id.profilesContainer);
         emptyText = findViewById(R.id.emptyText);
         refreshLayout = findViewById(R.id.profilesRefresh);
         refreshLayout.setColorSchemeColors(ThemeManager.accent(this));
         refreshLayout.setProgressBackgroundColorSchemeColor(ThemeManager.surface(this));
+        refreshLayout.setProgressViewOffset(false, Ui.dp(this, 12), Ui.dp(this, 72));
         refreshLayout.setOnRefreshListener(() -> refresh(false));
         Ui.primary(findViewById(R.id.addProfileButton));
         findViewById(R.id.addProfileButton).setOnClickListener(v -> openEdit(null));
@@ -193,14 +195,15 @@ public class ProfilesActivity extends Activity {
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
         top.addView(name, nameLp);
 
-        TextView more = new TextView(this);
-        more.setText("⋮");
-        more.setTextColor(Color.parseColor("#93A1B3"));
-        more.setTextSize(24);
-        more.setGravity(Gravity.CENTER);
-        more.setPadding(Ui.dp(this, 8), 0, Ui.dp(this, 4), 0);
+        ImageView more = new ImageView(this);
+        more.setImageResource(R.drawable.ic_more);
+        more.setColorFilter(ThemeManager.muted(this));
+        more.setPadding(Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 8));
+        more.setContentDescription("更多");
+        LinearLayout.LayoutParams moreLp = new LinearLayout.LayoutParams(
+                Ui.dp(this, 40), Ui.dp(this, 40));
         more.setOnClickListener(v -> showMenu(more, p));
-        top.addView(more);
+        top.addView(more, moreLp);
 
         TextView arrow = new TextView(this);
         arrow.setText("›");
@@ -247,6 +250,7 @@ public class ProfilesActivity extends Activity {
         }));
         panel.addView(menuRow("取消", v -> dialog.dismiss()));
         dialog.setContentView(panel);
+        ThemeManager.applyViewTheme(this, panel);
         Window window = dialog.getWindow();
         if (window != null) {
             window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
@@ -265,7 +269,7 @@ public class ProfilesActivity extends Activity {
     private TextView menuRow(String text, View.OnClickListener click) {
         TextView row = new TextView(this);
         row.setText(text);
-        row.setTextColor(Color.parseColor("#E8EEF6"));
+        row.setTextColor(ThemeManager.text(this));
         row.setTextSize(16);
         row.setPadding(Ui.dp(this, 14), Ui.dp(this, 15),
                 Ui.dp(this, 14), Ui.dp(this, 15));
@@ -305,6 +309,7 @@ public class ProfilesActivity extends Activity {
         buttons.addView(delete);
         panel.addView(buttons);
         dialog.setContentView(panel);
+        ThemeManager.applyViewTheme(this, panel);
         Window window = dialog.getWindow();
         if (window != null) {
             window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));

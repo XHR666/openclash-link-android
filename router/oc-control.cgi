@@ -126,12 +126,11 @@ case "$action" in
     uci_get openclash.config.en_mode > /tmp/oc-direct/en_mode
     uci_get openclash.config.operation_mode > /tmp/oc-direct/operation_mode
     touch /tmp/oc-direct.active
-    direct_dns_on
     uci set openclash.config.proxy_mode=direct
     uci commit openclash
     /usr/sbin/leakguard direct 1 >/dev/null 2>&1 || true
-    /etc/init.d/openclash stop >/dev/null 2>&1 || true
-    printf '{"ok":true,"action":"direct_on"}\n'
+    ( direct_dns_on; /etc/init.d/openclash stop ) >/tmp/oc-control-direct-on.log 2>&1 &
+    printf '{"ok":true,"action":"direct_on","background":true}\n'
     ;;
   direct_off)
     if [ -f /tmp/oc-direct/proxy_mode ]; then
@@ -150,43 +149,9 @@ case "$action" in
     uci set openclash.config.enable=1
     uci commit openclash
     rm -f /tmp/oc-direct.active
-    direct_dns_off
     /usr/sbin/leakguard direct 0 >/dev/null 2>&1 || true
-    /etc/init.d/openclash start >/dev/null 2>&1 || true
-    printf '{"ok":true,"action":"direct_off"}\n'
-    ;;
-  config_save)
-    name=$(q name)
-    case "$name" in
-      ''|*[!A-Za-z0-9._-]*) printf '{"ok":false,"error":"bad config name"}\n'; exit 0;;
-    esac
-    [ "${#name}" -le 48 ] || { printf '{"ok":false,"error":"name too long"}\n'; exit 0; }
-    len=${CONTENT_LENGTH:-0}
-    case "$len" in ''|*[!0-9]*) len=0;; esac
-    [ "$len" -gt 0 ] && [ "$len" -le 2097152 ] || { printf '{"ok":false,"error":"bad body size"}\n'; exit 0; }
-    tmp_body=$(mktemp /tmp/oc-config-body.XXXXXX) || { printf '{"ok":false,"error":"temp failed"}\n'; exit 0; }
-    dd if=/dev/stdin of="$tmp_body" bs=4096 count=$(( (len + 4095) / 4096 )) 2>/dev/null || true
-    actual=$(wc -c < "$tmp_body" | tr -d ' ')
-    if [ "$actual" -lt 16 ] || ! grep -qE '^[[:space:]]*proxies:' "$tmp_body"; then
-      rm -f "$tmp_body"; printf '{"ok":false,"error":"not a clash config"}\n'; exit 0
-    fi
-    cfg_dir=/etc/openclash/config
-    mkdir -p "$cfg_dir"
-    old_path=$(uci_get openclash.config.config_path)
-    old_backup=/tmp/oc-config-old.$$
-    [ -n "$old_path" ] && [ -f "$old_path" ] && cp "$old_path" "$old_backup" || true
-    target="$cfg_dir/$name.yaml"
-    cp "$tmp_body" "$target.tmp.$$" && mv "$target.tmp.$$" "$target" || {
-      rm -f "$tmp_body"; printf '{"ok":false,"error":"write failed"}\n'; exit 0
-    }
-    rm -f "$tmp_body"
-    uci set openclash.config.config_path="$target" || true
-    uci commit openclash 2>/dev/null || true
-    if [ -n "$old_path" ] && [ "$old_path" != "$target" ]; then
-      setsid sh -c 'sleep 30; if ! curl -s -m 4 --max-time 4 http://127.0.0.1:9090/configs >/dev/null 2>&1; then uci set openclash.config.config_path="'"$old_path"'"; uci commit openclash; /etc/init.d/openclash restart >/dev/null 2>&1; fi' >/tmp/oc-config-rollback.log 2>&1 &
-    fi
-    setsid "$OC_RESTART" restart >/tmp/oc-control-config-restart.log 2>&1 &
-    printf '{"ok":true,"name":"%s","path":"%s","restarting":true}\n' "$name" "$target"
+    ( direct_dns_off; /etc/init.d/openclash start ) >/tmp/oc-control-direct-off.log 2>&1 &
+    printf '{"ok":true,"action":"direct_off","background":true}\n'
     ;;
   run_mode)
     mode=$(q value)
@@ -214,7 +179,6 @@ case "$action" in
       uci set openclash.config.stack_type=gvisor
     fi
     uci commit openclash
-    # Force OpenClash to regenerate instead of taking Quick Start.
     rm -f /tmp/openclash.change
     touch "$(uci_get openclash.config.config_path)"
     setsid "$OC_RESTART" restart >/tmp/oc-control-run-mode.log 2>&1 &

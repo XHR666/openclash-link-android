@@ -83,6 +83,15 @@ Passed:
 - Pull-to-refresh shows only the refresh spinner; no transparent skeleton
   overlay. First-load skeleton is opaque and temporary.
 
-Still not verified:
-- Live nftables fail-closed block/recovery. DRY_RUN is still 1 and no
-  `inet leakguard` table exists.
+Live fail-closed test (2026-12-05, with watchdog):
+- PASS: force mismatch -> nft table `inet leakguard` with
+  `iifname br-lan oifname eth1 drop`; WAN curl timed out.
+- PASS: control API `allow` removed the table; WAN curl returned 200.
+- PASS: exactly one app notification while blocked, with two actions.
+- PASS: watchdog auto-allow fallback; test hook removed afterwards.
+- Current state after test: DRY_RUN=0 (live), state OK, nft tables only
+  fw4/dnsmasq. The app/URL path stays local; SSH and control endpoint are
+  input traffic and are not blocked.
+
+Remaining UI coverage: notification action tap was observed as two actions
+but not tapped; full action integration is covered by the same allow API.

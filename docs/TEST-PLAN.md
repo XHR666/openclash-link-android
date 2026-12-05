@@ -65,3 +65,24 @@ nftables.
 - Manual block → nft table present even in OK state.
 - Controller down → app shows connection error, does not claim "safe".
 - Router daemon stopped → app must not claim LeakGuard is active.
+
+
+## Executed on 2026-12-05 (OPPO Pad 4 Pro, wireless ADB)
+
+Passed:
+- Installed signed 1.2.7; launch screen and status-bar/cutout padding visible.
+- Added RAX3000M with controller + LeakGuard token; validation succeeded and
+  the device card appeared.
+- Status values are visible (Fake-IP / 关闭), not empty; status refresh no
+  longer posts a setting write.
+- Mode switch App <-> router matched for global and rule.
+- Direct ON/OFF from the App worked; direct list card showed
+  "直连模式 可达"; router was restored to rule/fake-ip.
+- Exactly one app notification (id 1001) with down/up speed and IP/DNS.
+- Repeated open/back cycles stayed in the app; list returned without skeleton.
+- Pull-to-refresh shows only the refresh spinner; no transparent skeleton
+  overlay. First-load skeleton is opaque and temporary.
+
+Still not verified:
+- Live nftables fail-closed block/recovery. DRY_RUN is still 1 and no
+  `inet leakguard` table exists.

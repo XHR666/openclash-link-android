@@ -52,7 +52,7 @@ public class ProfilesActivity extends Activity {
         skeleton = findViewById(R.id.profilesSkeleton);
         refreshLayout.setColorSchemeColors(Color.parseColor("#4F8CFF"));
         refreshLayout.setProgressBackgroundColorSchemeColor(Color.parseColor("#141A22"));
-        refreshLayout.setOnRefreshListener(() -> refresh(true));
+        refreshLayout.setOnRefreshListener(() -> refresh(false));
         Ui.primary(findViewById(R.id.addProfileButton));
         findViewById(R.id.addProfileButton).setOnClickListener(v -> openEdit(null));
     }
@@ -87,11 +87,13 @@ public class ProfilesActivity extends Activity {
         if (showSkeleton || !hasLoaded) {
             skeleton.setVisibility(View.VISIBLE);
             skeleton.start();
+            refreshLayout.setRefreshing(true);
         } else {
             skeleton.setVisibility(View.GONE);
             skeleton.stop();
+            // Pull-to-refresh keeps its own spinner; a silent resume does not.
+            if (!refreshLayout.isRefreshing()) refreshLayout.setRefreshing(false);
         }
-        refreshLayout.setRefreshing(showSkeleton || !hasLoaded);
         final int gen = ++generation;
         probePending = profiles.size();
         if (probePending == 0) finishLoading();

@@ -1,5 +1,41 @@
 # Changelog
 
+## 1.2.7 — skeleton only for first load
+
+- Skeleton is opaque and only used before the first device-list load.
+- Pull-to-refresh uses the refresh spinner, not a skeleton overlay.
+- Returning to the list remains silent.
+
+## 1.2.6 — authoritative mode display
+
+- Control-screen status and highlight now use the control endpoint's
+  `proxy_mode` (the persisted authority), not the Clash API's lagging mode.
+
+## 1.2.5 — longer controller startup window
+
+- Wait up to ~18s for the OpenClash controller after leaving direct mode;
+  core ready and API ready are not the same instant.
+
+## 1.2.4 — controller startup retry
+
+- After leaving direct mode, the control screen waits/retries for the
+  OpenClash controller instead of immediately reporting a connection error.
+- Custom selectors and status-write guards from 1.2.3 are retained.
+
+## 1.2.3 — custom selectors
+
+- Replaced all native Spinners with custom TextView selectors and a dark
+  bottom selection sheet; selected values are always visible.
+- No programmatic status refresh triggers a setting write.
+
+## 1.2.2 — status writes are read-only
+
+- Programmatic status updates can no longer trigger `en_mode`, `china`,
+  `dns_proxy`, sniffer or stream POSTs. This fixes the observed
+  "DNS 代理 应用中…" immediately after opening a device.
+- Each setting is compared against the last known status value before a
+  user-originated write is allowed.
+
 ## 1.2.1 — skeleton and direct-mode test fixes
 
 - Skeleton only on the device list's first load and explicit pull-to-refresh;

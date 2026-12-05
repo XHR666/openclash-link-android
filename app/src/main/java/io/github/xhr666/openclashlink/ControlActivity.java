@@ -2,10 +2,12 @@ package io.github.xhr666.openclashlink;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.Dialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
@@ -15,14 +17,15 @@ import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
-import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
+
+import android.view.Window;
+import android.view.WindowManager;
 
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 
@@ -49,6 +52,11 @@ public class ControlActivity extends Activity {
     private boolean suppressSettings = false;
     private boolean settingsReady = false;
     private boolean scanStarted = false;
+    private String lastEnMode = "";
+    private String lastChina = "";
+    private String lastDns = "";
+    private boolean lastSniffer = false;
+    private boolean lastStream = false;
     private SwipeRefreshLayout refreshLayout;
     private SkeletonView skeleton;
 
@@ -56,9 +64,9 @@ public class ControlActivity extends Activity {
     private TextView latencyText;
     private TextView profileNameTitle;
     private TextView profileUrlText;
-    private Spinner enModeSpinner;
-    private Spinner chinaSpinner;
-    private Spinner dnsSpinner;
+    private TextView enModeSpinner;
+    private TextView chinaSpinner;
+    private TextView dnsSpinner;
     private CheckBox snifferCheck;
     private CheckBox streamCheck;
     private CheckBox notifySwitch;
@@ -133,13 +141,71 @@ public class ControlActivity extends Activity {
     }
 
     private void setupSpinners() {
-        setSpinner(enModeSpinner, R.array.en_mode_labels);
-        setSpinner(chinaSpinner, R.array.china_labels);
-        setSpinner(dnsSpinner, R.array.dns_labels);
+        setupChoice(enModeSpinner, R.array.en_mode_labels, R.array.en_mode_values, 0, "运行模式", "en_mode");
+        setupChoice(chinaSpinner, R.array.china_labels, R.array.china_values, 0, "区域绕过", "china_ip_route");
+        setupChoice(dnsSpinner, R.array.dns_labels, R.array.dns_values, 0, "DNS 代理", "dns_proxy");
     }
 
-    private void setSpinner(Spinner spinner, int arrayRes) {
-        spinner.setAdapter(new DarkSpinnerAdapter(this, arrayRes));
+    private void setupChoice(TextView view, int labelsRes, int valuesRes, int initial,
+                             String title, String key) {
+        String[] labels = getResources().getStringArray(labelsRes);
+        view.setTag(initial);
+        view.setText(labels[initial]);
+        view.setOnClickListener(v -> {
+            int current = view.getTag() instanceof Integer ? (Integer) view.getTag() : 0;
+            showChoice(title, labelsRes, current, index -> {
+                view.setTag(index);
+                view.setText(getResources().getStringArray(labelsRes)[index]);
+                if (settingsReady && !suppressSettings) {
+                    applyControl(key, getResources().getStringArray(valuesRes)[index], title);
+                }
+            });
+        });
+    }
+
+    private void showChoice(String title, int labelsRes, int selected,
+                            java.util.function.IntConsumer onPick) {
+        Dialog dialog = new Dialog(this);
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(Ui.dp(this, 10), Ui.dp(this, 10),
+                Ui.dp(this, 10), Ui.dp(this, 12));
+        panel.setBackground(Ui.card(this));
+        TextView heading = new TextView(this);
+        heading.setText(title);
+        heading.setTextColor(Color.parseColor("#93A1B3"));
+        heading.setTextSize(12);
+        heading.setPadding(Ui.dp(this, 10), Ui.dp(this, 4),
+                Ui.dp(this, 10), Ui.dp(this, 8));
+        panel.addView(heading);
+        String[] labels = getResources().getStringArray(labelsRes);
+        for (int i = 0; i < labels.length; i++) {
+            final int index = i;
+            TextView row = new TextView(this);
+            row.setText(labels[i]);
+            row.setTextSize(16);
+            row.setTextColor(Color.parseColor(i == selected ? "#4F8CFF" : "#E8EEF6"));
+            row.setPadding(Ui.dp(this, 14), Ui.dp(this, 14),
+                    Ui.dp(this, 14), Ui.dp(this, 14));
+            row.setOnClickListener(v -> {
+                onPick.accept(index);
+                dialog.dismiss();
+            });
+            panel.addView(row);
+        }
+        dialog.setContentView(panel);
+        Window window = dialog.getWindow();
+        if (window != null) {
+            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            window.setGravity(android.view.Gravity.BOTTOM);
+            WindowManager.LayoutParams lp = window.getAttributes();
+            lp.dimAmount = 0.55f;
+            window.setAttributes(lp);
+            window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+        }
+        dialog.show();
     }
 
     private void bindActions() {
@@ -153,21 +219,6 @@ public class ControlActivity extends Activity {
         findViewById(R.id.allowButton).setOnClickListener(v -> controlAction("allow", "已允许继续使用"));
         findViewById(R.id.blockButton).setOnClickListener(v -> controlAction("block", "已请求断网"));
 
-        enModeSpinner.setOnItemSelectedListener(new SimpleItemSelected(position -> {
-            if (settingsReady && !suppressSettings && control != null && control.isConfigured()) applyControl("en_mode", getSpinnerValue(enModeSpinner, R.array.en_mode_values), "运行模式");
-        }));
-        chinaSpinner.setOnItemSelectedListener(new SimpleItemSelected(position -> {
-            if (settingsReady && !suppressSettings && control != null && control.isConfigured()) applyControl("china_ip_route", getSpinnerValue(chinaSpinner, R.array.china_values), "区域绕过");
-        }));
-        dnsSpinner.setOnItemSelectedListener(new SimpleItemSelected(position -> {
-            if (settingsReady && !suppressSettings && control != null && control.isConfigured()) applyControl("dns_proxy", getSpinnerValue(dnsSpinner, R.array.dns_values), "DNS 代理");
-        }));
-        snifferCheck.setOnCheckedChangeListener((buttonView, isChecked) -> {
-            if (settingsReady && !suppressSettings && control != null && control.isConfigured()) applyControl("sniffer", isChecked ? "1" : "0", "域名嗅探");
-        });
-        streamCheck.setOnCheckedChangeListener((buttonView, isChecked) -> {
-            if (settingsReady && !suppressSettings && control != null && control.isConfigured()) applyControl("stream", isChecked ? "1" : "0", "流媒体解锁");
-        });
         notifySwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
             prefs.edit().putBoolean("notify", isChecked).apply();
             if (isChecked) {
@@ -182,24 +233,22 @@ public class ControlActivity extends Activity {
         });
     }
 
-    private String getSpinnerValue(Spinner spinner, int arrayRes) {
+    private String getSpinnerValue(TextView view, int arrayRes) {
         String[] values = getResources().getStringArray(arrayRes);
-        int index = spinner.getSelectedItemPosition();
+        int index = view.getTag() instanceof Integer ? (Integer) view.getTag() : 0;
         return index >= 0 && index < values.length ? values[index] : values[0];
     }
 
-    private void setSpinnerValue(Spinner spinner, int arrayRes, String value) {
+    private void setSpinnerValue(TextView view, int arrayRes, String value) {
         String[] values = getResources().getStringArray(arrayRes);
+        String[] labels = getResources().getStringArray(
+                arrayRes == R.array.en_mode_values ? R.array.en_mode_labels
+                        : arrayRes == R.array.china_values ? R.array.china_labels
+                        : R.array.dns_labels);
         for (int i = 0; i < values.length; i++) {
             if (values[i].equals(value)) {
-                // Setting a Spinner selection can dispatch onItemSelected even
-                // while suppressSettings is being changed. Detach the listener
-                // so a status refresh can never POST a setting to the router.
-                android.widget.AdapterView.OnItemSelectedListener listener =
-                        spinner.getOnItemSelectedListener();
-                spinner.setOnItemSelectedListener(null);
-                spinner.setSelection(i);
-                spinner.setOnItemSelectedListener(listener);
+                view.setTag(i);
+                view.setText(labels[i]);
                 return;
             }
         }
@@ -240,15 +289,34 @@ public class ControlActivity extends Activity {
             }
 
             try {
-                JSONObject configs = clash.configs();
-                JSONObject proxies = clash.proxies();
-                String mode = configs.optString("mode", "rule");
+                JSONObject configs = null;
+                JSONObject proxies = null;
+                // OpenClash can take several seconds after direct mode is
+                // stopped; do not turn that startup window into an error.
+                main.post(() -> statusText.setText("正在等待控制器…"));
+                for (int attempt = 0; attempt < 12; attempt++) {
+                    try {
+                        configs = clash.configs();
+                        proxies = clash.proxies();
+                        break;
+                    } catch (Exception e) {
+                        if (attempt == 11) throw e;
+                        Thread.sleep(1500);
+                    }
+                }
+                if (configs == null || proxies == null) {
+                    throw new IllegalStateException("控制器未就绪");
+                }
+                String mode = initialStatus != null
+                        ? initialStatus.optString("proxy_mode", configs.optString("mode", "rule"))
+                        : configs.optString("mode", "rule");
+                final JSONObject finalProxies = proxies;
                 main.post(() -> {
                     setBusy(false, "已连接  模式 " + mode);
                     highlightMode(mode);
                     showModeGroups();
                     finishLoading();
-                    renderGroups(proxies);
+                    renderGroups(finalProxies);
                     if (!scanStarted) {
                         scanStarted = true;
                         startScan();
@@ -607,6 +675,11 @@ public class ControlActivity extends Activity {
         }
 
         suppressSettings = true;
+        lastEnMode = s.optString("en_mode", "");
+        lastChina = s.optString("china_ip_route", "0");
+        lastDns = s.optString("dns_proxy", "0");
+        lastSniffer = "1".equals(s.optString("sniffer", "0"));
+        lastStream = "1".equals(s.optString("stream", "0"));
         String en = s.optString("en_mode", "");
         String china = s.optString("china_ip_route", "0");
         String dns = s.optString("dns_proxy", "0");

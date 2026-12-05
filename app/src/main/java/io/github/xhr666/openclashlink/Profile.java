@@ -13,6 +13,11 @@ public class Profile {
     public String controlUrl;
     public String controlToken;
     public long lastConnected;
+    public String subscriptionUrl;
+    public String subscriptionName;
+    public String subscriptionUserinfo;
+    public String subscriptionWebsite;
+    public long subscriptionUpdated;
 
     public Profile() {
         this.id = UUID.randomUUID().toString();
@@ -22,6 +27,11 @@ public class Profile {
         this.controlUrl = "";
         this.controlToken = "";
         this.lastConnected = 0;
+        this.subscriptionUrl = "";
+        this.subscriptionName = "";
+        this.subscriptionUserinfo = "";
+        this.subscriptionWebsite = "";
+        this.subscriptionUpdated = 0;
     }
 
     public boolean isValid() {
@@ -42,6 +52,11 @@ public class Profile {
         o.put("control_url", controlUrl);
         o.put("control_token", controlToken);
         o.put("last_connected", lastConnected);
+        o.put("subscription_url", subscriptionUrl);
+        o.put("subscription_name", subscriptionName);
+        o.put("subscription_userinfo", subscriptionUserinfo);
+        o.put("subscription_website", subscriptionWebsite);
+        o.put("subscription_updated", subscriptionUpdated);
         return o;
     }
 
@@ -54,6 +69,11 @@ public class Profile {
         p.controlUrl = o.optString("control_url", "");
         p.controlToken = o.optString("control_token", "");
         p.lastConnected = o.optLong("last_connected", 0);
+        p.subscriptionUrl = o.optString("subscription_url", "");
+        p.subscriptionName = o.optString("subscription_name", "");
+        p.subscriptionUserinfo = o.optString("subscription_userinfo", "");
+        p.subscriptionWebsite = o.optString("subscription_website", "");
+        p.subscriptionUpdated = o.optLong("subscription_updated", 0);
         return p;
     }
 }

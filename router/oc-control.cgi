@@ -89,14 +89,16 @@ case "$action" in
     dns=$(uci_get openclash.config.enable_redirect_dns)
     st=$(uci_get openclash.config.stream_auto_select)
     cm=$(core_mode)
+    tun_up=false
+    ip link show utun >/dev/null 2>&1 && tun_up=true
     direct=false
     if [ -f /tmp/oc-direct.active ]; then
       direct=true
       pm=direct
       cm=stopped
     fi
-    printf '{"ok":true,"proxy_mode":"%s","core_mode":"%s","en_mode":"%s","operation_mode":"%s","china_ip_route":"%s","sniffer":"%s","dns_proxy":"%s","stream":"%s","direct":%s,%s}\n' \
-      "$pm" "$cm" "$em" "$om" "$cn" "$sn" "$dns" "$st" "$direct" "$(leak_status_json)"
+    printf '{"ok":true,"proxy_mode":"%s","core_mode":"%s","en_mode":"%s","operation_mode":"%s","china_ip_route":"%s","sniffer":"%s","dns_proxy":"%s","stream":"%s","tun_up":%s,"direct":%s,%s}\n' \
+      "$pm" "$cm" "$em" "$om" "$cn" "$sn" "$dns" "$st" "$tun_up" "$direct" "$(leak_status_json)"
     ;;
   check)
     "$LEAKGUARD_BIN" check >/dev/null 2>&1 || true
@@ -151,6 +153,85 @@ case "$action" in
     /usr/sbin/leakguard direct 0 >/dev/null 2>&1 || true
     /etc/init.d/openclash start >/dev/null 2>&1 || true
     printf '{"ok":true,"action":"direct_off"}\n'
+    ;;
+  config_save)
+    name=$(q name)
+    case "$name" in
+      ''|*[!A-Za-z0-9._-]*) printf '{"ok":false,"error":"bad config name"}\n'; exit 0;;
+    esac
+    [ "${#name}" -le 48 ] || { printf '{"ok":false,"error":"name too long"}\n'; exit 0; }
+    len=${CONTENT_LENGTH:-0}
+    case "$len" in ''|*[!0-9]*) len=0;; esac
+    [ "$len" -gt 0 ] && [ "$len" -le 2097152 ] || { printf '{"ok":false,"error":"bad body size"}\n'; exit 0; }
+    tmp_body=$(mktemp /tmp/oc-config-body.XXXXXX) || { printf '{"ok":false,"error":"temp failed"}\n'; exit 0; }
+    dd if=/dev/stdin of="$tmp_body" bs=4096 count=$(( (len + 4095) / 4096 )) 2>/dev/null || true
+    actual=$(wc -c < "$tmp_body" | tr -d ' ')
+    if [ "$actual" -lt 16 ] || ! grep -qE '^[[:space:]]*proxies:' "$tmp_body"; then
+      rm -f "$tmp_body"; printf '{"ok":false,"error":"not a clash config"}\n'; exit 0
+    fi
+    cfg_dir=/etc/openclash/config
+    mkdir -p "$cfg_dir"
+    old_path=$(uci_get openclash.config.config_path)
+    old_backup=/tmp/oc-config-old.$$
+    [ -n "$old_path" ] && [ -f "$old_path" ] && cp "$old_path" "$old_backup" || true
+    target="$cfg_dir/$name.yaml"
+    cp "$tmp_body" "$target.tmp.$$" && mv "$target.tmp.$$" "$target" || {
+      rm -f "$tmp_body"; printf '{"ok":false,"error":"write failed"}\n'; exit 0
+    }
+    rm -f "$tmp_body"
+    uci set openclash.config.config_path="$target" || true
+    uci commit openclash 2>/dev/null || true
+    if [ -n "$old_path" ] && [ "$old_path" != "$target" ]; then
+      setsid sh -c 'sleep 30; if ! curl -s -m 4 --max-time 4 http://127.0.0.1:9090/configs >/dev/null 2>&1; then uci set openclash.config.config_path="'"$old_path"'"; uci commit openclash; /etc/init.d/openclash restart >/dev/null 2>&1; fi' >/tmp/oc-config-rollback.log 2>&1 &
+    fi
+    setsid "$OC_RESTART" restart >/tmp/oc-control-config-restart.log 2>&1 &
+    printf '{"ok":true,"name":"%s","path":"%s","restarting":true}\n' "$name" "$target"
+    ;;
+  run_mode)
+    mode=$(q value)
+    case "$mode" in enhanced|tun|mixed) ;; *) printf '{"ok":false,"error":"bad run mode"}\n'; exit 0;; esac
+    current_proxy=$(uci_get openclash.config.proxy_mode)
+    if [ "$current_proxy" = "direct" ] || [ -f /tmp/oc-direct.active ]; then
+      printf '{"ok":false,"error":"请先退出直连模式"}\n'; exit 0
+    fi
+    old_en=$(uci_get openclash.config.en_mode)
+    old_stack=$(uci_get openclash.config.stack_type)
+    old_enable=$(uci_get openclash.config.enable)
+    base_en="$old_en"
+    case "$base_en" in redir-host*) base_en=redir-host;; *) base_en=fake-ip;; esac
+    case "$mode" in
+      enhanced) target="$base_en";;
+      tun) target="$base_en-tun";;
+      mixed) target="$base_en-mix";;
+    esac
+    state=/tmp/oc-runmode.state
+    printf '%s\n%s\n%s\n%s\n' "$old_en" "$old_stack" "$old_enable" "$mode" > "$state"
+    uci set openclash.config.enable=1
+    uci set openclash.config.en_mode="$target"
+    uci set openclash.config.operation_mode="${base_en}"
+    if [ "$mode" = "tun" ] || [ "$mode" = "mixed" ]; then
+      uci set openclash.config.stack_type=gvisor
+    fi
+    uci commit openclash
+    # Force OpenClash to regenerate instead of taking Quick Start.
+    rm -f /tmp/openclash.change
+    touch "$(uci_get openclash.config.config_path)"
+    setsid "$OC_RESTART" restart >/tmp/oc-control-run-mode.log 2>&1 &
+    if [ "$mode" = "tun" ] || [ "$mode" = "mixed" ]; then
+      (
+        sleep 55
+        if ! ip link show utun >/dev/null 2>&1; then
+          uci set openclash.config.en_mode="$old_en"
+          uci set openclash.config.enable="${old_enable:-0}"
+          if [ -n "$old_stack" ]; then uci set openclash.config.stack_type="$old_stack"; else uci delete openclash.config.stack_type; fi
+          uci commit openclash
+          rm -f /tmp/openclash.change
+          "$OC_RESTART" restart >/tmp/oc-control-run-mode-rollback.log 2>&1 &
+          echo "TUN failed; rolled back" > /tmp/oc-runmode.rollback
+        fi
+      ) >/dev/null 2>&1 &
+    fi
+    printf '{"ok":true,"action":"run_mode","mode":"%s","en_mode":"%s","restarting":true}\n' "$mode" "$target"
     ;;
   set)
     case "$key" in

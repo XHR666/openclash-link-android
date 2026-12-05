@@ -68,6 +68,107 @@
                 <TextView
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
+                    android:text="界面"
+                    android:textColor="#93A1B3"
+                    android:textSize="12sp" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/themeSystem"
+                        android:layout_width="0dp"
+                        android:layout_height="44dp"
+                        android:layout_marginRight="4dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_segment"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:text="跟随系统"
+                        android:textColor="#E8EEF6"
+                        android:textSize="13sp" />
+
+                    <TextView
+                        android:id="@+id/themeLight"
+                        android:layout_width="0dp"
+                        android:layout_height="44dp"
+                        android:layout_marginLeft="4dp"
+                        android:layout_marginRight="4dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_segment"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:text="亮色"
+                        android:textColor="#E8EEF6"
+                        android:textSize="13sp" />
+
+                    <TextView
+                        android:id="@+id/themeDark"
+                        android:layout_width="0dp"
+                        android:layout_height="44dp"
+                        android:layout_marginLeft="4dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_segment"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:text="暗色"
+                        android:textColor="#E8EEF6"
+                        android:textSize="13sp" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:background="@drawable/bg_card"
+                android:orientation="vertical"
+                android:padding="14dp">
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="提醒"
+                    android:textColor="#93A1B3"
+                    android:textSize="12sp" />
+
+                <TextView
+                    android:id="@+id/overlayStatus"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="未允许悬浮提醒"
+                    android:textColor="#93A1B3"
+                    android:textSize="12sp" />
+
+                <Button
+                    android:id="@+id/overlayButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="46dp"
+                    android:layout_marginTop="8dp"
+                    android:background="@drawable/bg_secondary"
+                    android:text="允许在其他应用上显示提醒"
+                    android:textAllCaps="false"
+                    android:textColor="#E8EEF6" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:background="@drawable/bg_card"
+                android:orientation="vertical"
+                android:padding="14dp">
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
                     android:text="更新"
                     android:textColor="#93A1B3"
                     android:textSize="12sp" />
@@ -108,25 +209,41 @@
                     android:textSize="12sp" />
 
                 <TextView
-                    android:id="@+id/logText"
+                    android:id="@+id/logAnr"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:fontFamily="monospace"
-                    android:text="正在读取日志…"
-                    android:textColor="#93A1B3"
-                    android:textSize="12sp"
-                    android:lineSpacingExtra="2dp" />
+                    android:layout_marginTop="6dp"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:paddingTop="10dp"
+                    android:paddingBottom="10dp"
+                    android:text="ANR 日志"
+                    android:textColor="#E8EEF6"
+                    android:textSize="14sp" />
 
-                <Button
-                    android:id="@+id/refreshLogButton"
+                <TextView
+                    android:id="@+id/logRuntime"
                     android:layout_width="match_parent"
-                    android:layout_height="46dp"
-                    android:layout_marginTop="8dp"
-                    android:background="@drawable/bg_secondary"
-                    android:text="刷新日志"
-                    android:textAllCaps="false"
-                    android:textColor="#E8EEF6" />
+                    android:layout_height="wrap_content"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:paddingTop="10dp"
+                    android:paddingBottom="10dp"
+                    android:text="请求与运行日志"
+                    android:textColor="#E8EEF6"
+                    android:textSize="14sp" />
+
+                <TextView
+                    android:id="@+id/logCrash"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:paddingTop="10dp"
+                    android:paddingBottom="10dp"
+                    android:text="崩溃日志"
+                    android:textColor="#E8EEF6"
+                    android:textSize="14sp" />
             </LinearLayout>
 
             <LinearLayout

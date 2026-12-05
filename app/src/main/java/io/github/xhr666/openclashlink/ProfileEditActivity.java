@@ -27,6 +27,7 @@ public class ProfileEditActivity extends Activity {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_profile_edit);
         Ui.applyInsets(this, findViewById(R.id.editScroll));
+        ThemeManager.applyViewTheme(this, findViewById(R.id.editRoot));
 
         String id = getIntent().getStringExtra("profile_id");
         profile = id == null ? null : ProfileStore.find(this, id);

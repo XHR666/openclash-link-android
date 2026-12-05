@@ -3,6 +3,9 @@ package io.github.xhr666.openclashlink;
 import android.Manifest;
 import android.app.Activity;
 import android.app.Dialog;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.IntentFilter;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
@@ -14,7 +17,10 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.InputType;
+import android.view.GestureDetector;
 import android.view.Gravity;
+import android.view.MotionEvent;
+import android.widget.ViewFlipper;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
@@ -58,8 +64,12 @@ public class ControlActivity extends Activity {
     private String lastDns = "";
     private boolean lastSniffer = false;
     private boolean lastStream = false;
-    private SwipeRefreshLayout refreshLayout;
-    private SkeletonView skeleton;
+    private ViewFlipper pageFlipper;
+    private GestureDetector pageGesture;
+    private TextView tabOverview;
+    private TextView tabNodes;
+    private TextView tabAdvanced;
+    private int currentPage = 0;
 
     private TextView statusText;
     private TextView latencyText;
@@ -76,22 +86,37 @@ public class ControlActivity extends Activity {
     private TextView leakStatus;
     private TextView ipText;
     private TextView dnsText;
+    private TextView webRtcStatus;
+    private TextView stunStatus;
+    private TextView purityStatus;
+    private TextView sitesStatus;
+    private LinearLayout sitesContainer;
     private LinearLayout groupsContainer;
+    private final java.util.List<IpIntel.Source> puritySources = new java.util.ArrayList<>();
+    private final java.util.concurrent.ExecutorService diagnosticsExecutor =
+            java.util.concurrent.Executors.newCachedThreadPool();
 
     private final Map<String, Integer> latencies = new HashMap<>();
     private final Map<String, TextView> latencyViews = new HashMap<>();
+    private final java.util.concurrent.atomic.AtomicBoolean checkInFlight =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+    private String lastIpDisplay = "IP: —";
+    private String lastDnsDisplay = "DNS: —";
+    private BroadcastReceiver leakReceiver;
+    private Dialog leakDialog;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
-        Ui.applyInsets(this, findViewById(R.id.controlScroll));
+        Ui.applyInsets(this, findViewById(R.id.controlRoot));
+        ThemeManager.applyViewTheme(this, findViewById(R.id.controlRoot));
         prefs = getSharedPreferences("openclash_link", MODE_PRIVATE);
-        refreshLayout = findViewById(R.id.controlRefresh);
-        skeleton = findViewById(R.id.controlSkeleton);
-        refreshLayout.setColorSchemeColors(Color.parseColor("#4F8CFF"));
-        refreshLayout.setProgressBackgroundColorSchemeColor(Color.parseColor("#141A22"));
-        refreshLayout.setOnRefreshListener(this::connect);
+        pageFlipper = findViewById(R.id.pageFlipper);
+        tabOverview = findViewById(R.id.tabOverview);
+        tabNodes = findViewById(R.id.tabNodes);
+        tabAdvanced = findViewById(R.id.tabAdvanced);
+        setupPages();
 
         String id = getIntent().getStringExtra("profile_id");
         profile = ProfileStore.find(this, id);
@@ -116,7 +141,13 @@ public class ControlActivity extends Activity {
         leakStatus = findViewById(R.id.leakStatus);
         ipText = findViewById(R.id.ipText);
         dnsText = findViewById(R.id.dnsText);
+        webRtcStatus = findViewById(R.id.webrtcStatus);
+        stunStatus = findViewById(R.id.stunStatus);
+        purityStatus = findViewById(R.id.purityStatus);
+        sitesStatus = findViewById(R.id.sitesStatus);
+        sitesContainer = findViewById(R.id.sitesContainer);
         groupsContainer = findViewById(R.id.groupsContainer);
+        purityStatus.setOnClickListener(v -> showPuritySources());
 
         profileNameTitle.setText(profile.name);
         profileUrlText.setText(profile.controllerUrl);
@@ -139,6 +170,42 @@ public class ControlActivity extends Activity {
             requestNotificationPermission();
             startForegroundService(new Intent(this, LinkService.class));
         }
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        leakReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, android.content.Intent intent) {
+                if (isFinishing() || isDestroyed()) return;
+                String title = intent.getStringExtra("title");
+                String text = intent.getStringExtra("text");
+                if (leakDialog != null && leakDialog.isShowing()) leakDialog.dismiss();
+                leakDialog = LeakAlertDialog.show(ControlActivity.this,
+                        title == null ? "检测到网络泄漏" : title,
+                        text == null ? "" : text,
+                        v -> controlAction("allow", "已允许继续使用"),
+                        v -> controlAction("block", "已请求断网"));
+            }
+        };
+        IntentFilter filter = new IntentFilter(LinkService.ACTION_ALERT);
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(leakReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(leakReceiver, filter);
+        }
+    }
+
+    @Override
+    protected void onStop() {
+        if (leakReceiver != null) {
+            try { unregisterReceiver(leakReceiver); } catch (Exception ignored) {}
+            leakReceiver = null;
+        }
+        if (leakDialog != null && leakDialog.isShowing()) leakDialog.dismiss();
+        leakDialog = null;
+        super.onStop();
     }
 
     private void setupSpinners() {
@@ -195,6 +262,7 @@ public class ControlActivity extends Activity {
             panel.addView(row);
         }
         dialog.setContentView(panel);
+        ThemeManager.applyViewTheme(this, panel);
         Window window = dialog.getWindow();
         if (window != null) {
             window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
@@ -209,12 +277,218 @@ public class ControlActivity extends Activity {
         dialog.show();
     }
 
+    private void showRunModeBlocked(String label) {
+        Dialog dialog = new Dialog(this);
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setBackground(Ui.card(this));
+        panel.setPadding(dp(18), dp(16), dp(18), dp(10));
+        TextView title = new TextView(this);
+        title.setText(label + " 暂不可用");
+        title.setTextSize(17);
+        title.setTextColor(ThemeManager.text(this));
+        title.setTypeface(null, android.graphics.Typeface.BOLD);
+        panel.addView(title);
+        TextView body = new TextView(this);
+        body.setText("实测 OpenClash 没有创建 utun，日志为 TUN Interface Start Failed。\n为避免断网，当前只允许增强模式。");
+        body.setTextSize(13);
+        body.setTextColor(ThemeManager.muted(this));
+        body.setPadding(0, dp(8), 0, dp(8));
+        panel.addView(body);
+        TextView close = new TextView(this);
+        close.setText("知道了");
+        close.setTextSize(14);
+        close.setTextColor(ThemeManager.accent(this));
+        close.setPadding(dp(12), dp(12), dp(12), dp(12));
+        close.setOnClickListener(v -> dialog.dismiss());
+        panel.addView(close);
+        dialog.setContentView(panel);
+        ThemeManager.applyViewTheme(this, panel);
+        Window window = dialog.getWindow();
+        if (window != null) {
+            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            window.setGravity(android.view.Gravity.BOTTOM);
+        }
+        dialog.show();
+    }
+
+    private void setupPages() {
+        pageFlipper.setDisplayedChild(0);
+        tabOverview.setOnClickListener(v -> showPage(0));
+        tabNodes.setOnClickListener(v -> showPage(1));
+        tabAdvanced.setOnClickListener(v -> showPage(2));
+        pageGesture = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
+            @Override public boolean onDown(MotionEvent e) { return true; }
+
+            @Override public boolean onFling(MotionEvent e1, MotionEvent e2, float vx, float vy) {
+                if (e1 == null || e2 == null) return false;
+                float dx = e2.getX() - e1.getX();
+                if (Math.abs(dx) < 72 || Math.abs(vx) < 220) return false;
+                if (dx < 0) showPage(Math.min(2, currentPage + 1));
+                else showPage(Math.max(0, currentPage - 1));
+                return true;
+            }
+        });
+        pageFlipper.setOnTouchListener((v, event) -> {
+            pageGesture.onTouchEvent(event);
+            return false;
+        });
+        showPage(0);
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        if (pageGesture != null) pageGesture.onTouchEvent(ev);
+        return super.dispatchTouchEvent(ev);
+    }
+
+    private void showPage(int page) {
+        currentPage = Math.max(0, Math.min(2, page));
+        pageFlipper.setDisplayedChild(currentPage);
+        TextView[] tabs = {tabOverview, tabNodes, tabAdvanced};
+        for (int i = 0; i < tabs.length; i++) {
+            boolean selected = i == currentPage;
+            tabs[i].setTextColor(selected ? Color.WHITE : ThemeManager.muted(this));
+            if (selected) {
+                tabs[i].setBackgroundResource(R.drawable.bg_segment_selected);
+            } else if (ThemeManager.isDark(this)) {
+                tabs[i].setBackgroundResource(R.drawable.bg_segment);
+            } else {
+                tabs[i].setBackground(ThemeManager.lightSecondary(this));
+            }
+        }
+    }
+
+    private void highlightRunMode(String enMode) {
+        String mode = enMode == null ? "" : enMode;
+        boolean enhanced = mode.equals("fake-ip") || mode.equals("redir-host");
+        boolean tun = mode.endsWith("-tun");
+        boolean mixed = mode.endsWith("-mix");
+        styleRunMode(findViewById(R.id.runEnhanced), enhanced);
+        styleRunMode(findViewById(R.id.runTun), tun);
+        styleRunMode(findViewById(R.id.runMixed), mixed);
+    }
+
+    private void styleRunMode(LinearLayout card, boolean selected) {
+        if (card == null) return;
+        if (selected) {
+            card.setBackgroundResource(R.drawable.bg_segment_selected);
+        } else if (ThemeManager.isDark(this)) {
+            card.setBackgroundResource(R.drawable.bg_segment);
+        } else {
+            card.setBackground(ThemeManager.lightSecondary(this));
+        }
+        for (int i = 0; i < card.getChildCount(); i++) {
+            View child = card.getChildAt(i);
+            if (child instanceof TextView) {
+                TextView tv = (TextView) child;
+                if (i == 0) tv.setTextColor(selected ? Color.WHITE : ThemeManager.text(this));
+                else tv.setTextColor(selected ? Color.parseColor("#DCE8FF") : ThemeManager.muted(this));
+            }
+        }
+    }
+
+    private void applyRunMode(String mode, String label) {
+        if (control == null || !control.isConfigured()) {
+            statusText.setText("请先配置 LeakGuard 控制端（8081）");
+            return;
+        }
+        String current = lastEnMode == null ? "" : lastEnMode;
+        String target;
+        if ("tun".equals(mode)) target = current.startsWith("redir-host") ? "redir-host-tun" : "fake-ip-tun";
+        else if ("mixed".equals(mode)) target = current.startsWith("redir-host") ? "redir-host-mix" : "fake-ip-mix";
+        else target = current.startsWith("redir-host") ? "redir-host" : "fake-ip";
+        if (target.equals(current)) {
+            statusText.setText(label + "已在运行");
+            return;
+        }
+        if (directSwitch.isChecked()) {
+            statusText.setText("请先退出直连模式再切换运行模式");
+            return;
+        }
+        if ("enhanced".equals(mode)) {
+            doApplyRunMode(mode, label);
+        } else {
+            showRunModeConfirm(mode, label);
+        }
+    }
+
+    private void showRunModeConfirm(String mode, String label) {
+        Dialog dialog = new Dialog(this);
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setBackground(Ui.card(this));
+        panel.setPadding(dp(18), dp(16), dp(18), dp(10));
+        TextView title = new TextView(this);
+        title.setText(label + " 会重建代理配置");
+        title.setTextSize(17);
+        title.setTextColor(ThemeManager.text(this));
+        title.setTypeface(null, android.graphics.Typeface.BOLD);
+        panel.addView(title);
+        TextView body = new TextView(this);
+        body.setText("会重启 OpenClash；若 55 秒内 utun 没建立，路由器会自动回滚。\n测试期间网络可能短暂中断。");
+        body.setTextSize(13);
+        body.setTextColor(ThemeManager.muted(this));
+        body.setPadding(0, dp(8), 0, dp(8));
+        panel.addView(body);
+        LinearLayout actions = new LinearLayout(this);
+        actions.setGravity(android.view.Gravity.END);
+        TextView cancel = new TextView(this);
+        cancel.setText("取消");
+        cancel.setTextSize(14);
+        cancel.setTextColor(ThemeManager.muted(this));
+        cancel.setPadding(dp(12), dp(12), dp(12), dp(12));
+        cancel.setOnClickListener(v -> dialog.dismiss());
+        TextView go = new TextView(this);
+        go.setText("继续");
+        go.setTextSize(14);
+        go.setTextColor(ThemeManager.accent(this));
+        go.setPadding(dp(12), dp(12), dp(12), dp(12));
+        go.setOnClickListener(v -> { dialog.dismiss(); doApplyRunMode(mode, label); });
+        actions.addView(cancel);
+        actions.addView(go);
+        panel.addView(actions);
+        dialog.setContentView(panel);
+        ThemeManager.applyViewTheme(this, panel);
+        Window window = dialog.getWindow();
+        if (window != null) {
+            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            window.setGravity(android.view.Gravity.BOTTOM);
+        }
+        dialog.show();
+    }
+
+    private void doApplyRunMode(String mode, String label) {
+        setBusy(true, "正在切换到 " + label + "…");
+        executor.execute(() -> {
+            try {
+                control.runMode(mode);
+                main.postDelayed(() -> {
+                    loadControlStatus();
+                    setBusy(false, label + " 已提交，正在重建配置");
+                }, 1800);
+            } catch (Exception e) {
+                main.post(() -> setBusy(false, label + " 切换失败：" + e.getMessage()));
+            }
+        });
+    }
+
     private void bindActions() {
         findViewById(R.id.scanButton).setOnClickListener(v -> startScan());
         findViewById(R.id.refreshButton).setOnClickListener(v -> connect());
         findViewById(R.id.modeRule).setOnClickListener(v -> applyMode("rule"));
         findViewById(R.id.modeGlobal).setOnClickListener(v -> applyMode("global"));
         findViewById(R.id.modeDirect).setOnClickListener(v -> applyMode("direct"));
+        findViewById(R.id.runEnhanced).setOnClickListener(v -> applyRunMode("enhanced", "增强模式"));
+        findViewById(R.id.runTun).setOnClickListener(v -> applyRunMode("tun", "TUN 模式"));
+        findViewById(R.id.runMixed).setOnClickListener(v -> applyRunMode("mixed", "混合模式"));
+        findViewById(R.id.directExitButton).setOnClickListener(v -> applyDirect(false));
+        findViewById(R.id.subscriptionButton).setOnClickListener(v ->
+                startActivity(new Intent(this, SubscriptionActivity.class)));
+        findViewById(R.id.appSettingsButton).setOnClickListener(v ->
+                startActivity(new Intent(this, SettingsActivity.class)));
 
         findViewById(R.id.checkButton).setOnClickListener(v -> checkLeak());
         findViewById(R.id.allowButton).setOnClickListener(v -> controlAction("allow", "已允许继续使用"));
@@ -264,8 +538,6 @@ public class ControlActivity extends Activity {
         directSwitch.setEnabled(false);
         setBusy(true, "正在获取状态…");
         setContentVisible(false);
-        skeleton.setVisibility(View.GONE);
-        refreshLayout.setRefreshing(true);
 
         executor.execute(() -> {
             JSONObject status = null;
@@ -339,11 +611,6 @@ public class ControlActivity extends Activity {
     }
 
     private void finishLoading() {
-        refreshLayout.setRefreshing(false);
-        if (skeleton != null) {
-            skeleton.stop();
-            skeleton.setVisibility(View.GONE);
-        }
     }
 
     private void showModeGroups() {
@@ -358,6 +625,12 @@ public class ControlActivity extends Activity {
         findViewById(R.id.settingsCard).setVisibility(View.GONE);
         findViewById(R.id.groupsLabel).setVisibility(View.GONE);
         findViewById(R.id.leakCard).setVisibility(View.GONE);
+        findViewById(R.id.runModeCard).setVisibility(View.GONE);
+        findViewById(R.id.sitesCard).setVisibility(View.GONE);
+        findViewById(R.id.directNotice).setVisibility(View.VISIBLE);
+        TextView chip = findViewById(R.id.statusChip);
+        chip.setText("直连");
+        chip.setTextColor(ThemeManager.muted(this));
         groupsContainer.removeAllViews();
     }
 
@@ -367,6 +640,9 @@ public class ControlActivity extends Activity {
         findViewById(R.id.settingsCard).setVisibility(v);
         findViewById(R.id.groupsLabel).setVisibility(v);
         findViewById(R.id.leakCard).setVisibility(v);
+        findViewById(R.id.runModeCard).setVisibility(v);
+        findViewById(R.id.sitesCard).setVisibility(v);
+        findViewById(R.id.directNotice).setVisibility(View.GONE);
     }
 
     private void setBusy(boolean busy, String text) {
@@ -376,6 +652,9 @@ public class ControlActivity extends Activity {
         findViewById(R.id.modeRule).setEnabled(!busy);
         findViewById(R.id.modeGlobal).setEnabled(!busy);
         findViewById(R.id.modeDirect).setEnabled(!busy);
+        findViewById(R.id.runEnhanced).setEnabled(!busy);
+        findViewById(R.id.runTun).setEnabled(!busy);
+        findViewById(R.id.runMixed).setEnabled(!busy);
         directSwitch.setEnabled(!busy);
     }
 
@@ -399,6 +678,7 @@ public class ControlActivity extends Activity {
             if (all == null || !hasRealNode(all)) continue;
             groupsContainer.addView(buildGroupView(group, all));
         }
+        ThemeManager.applyViewTheme(this, findViewById(R.id.controlRoot));
     }
 
     private boolean isGroupType(String type) {
@@ -434,6 +714,13 @@ public class ControlActivity extends Activity {
         header.setOnClickListener(v -> showGroupSheet(groupName, all, now));
         card.addView(header);
         return card;
+    }
+
+    private int latencyColor(Integer d) {
+        if (d == null || d <= 0) return Color.parseColor("#C62828");
+        if (d < 200) return Color.parseColor("#35D07F");
+        if (d < 500) return Color.parseColor("#F2B84B");
+        return Color.parseColor("#FF5D5D");
     }
 
     private void showGroupSheet(String groupName, JSONArray all, String now) {
@@ -480,7 +767,7 @@ public class ControlActivity extends Activity {
             TextView latency = new TextView(this);
             Integer d = latencies.get(nodeName);
             latency.setText(d == null ? "--" : (d > 0 ? d + " ms" : "×"));
-            latency.setTextColor(Color.parseColor("#93A1B3"));
+            latency.setTextColor(latencyColor(d));
             latency.setTextSize(12);
             row.addView(latency);
             row.setOnClickListener(v -> {
@@ -493,6 +780,7 @@ public class ControlActivity extends Activity {
         panel.addView(scroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         dialog.setContentView(panel);
+        ThemeManager.applyViewTheme(this, panel);
         Window window = dialog.getWindow();
         if (window != null) {
             window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
@@ -560,8 +848,16 @@ public class ControlActivity extends Activity {
             boolean selected = (b == rule && "rule".equals(mode))
                     || (b == global && "global".equals(mode))
                     || (b == direct && "direct".equals(mode));
-            b.setBackgroundResource(selected ? R.drawable.bg_segment_selected : R.drawable.bg_segment);
-            b.setTextColor(selected ? Color.WHITE : Color.parseColor("#E8EEF6"));
+            if (selected) {
+                b.setBackgroundResource(R.drawable.bg_segment_selected);
+                b.setTextColor(Color.WHITE);
+            } else if (ThemeManager.isDark(this)) {
+                b.setBackgroundResource(R.drawable.bg_segment);
+                b.setTextColor(Color.parseColor("#E8EEF6"));
+            } else {
+                b.setBackground(ThemeManager.lightSecondary(this));
+                b.setTextColor(ThemeManager.text(this));
+            }
         }
     }
 
@@ -733,24 +1029,191 @@ public class ControlActivity extends Activity {
         findViewById(R.id.settingsCard).setVisibility(View.VISIBLE);
         findViewById(R.id.groupsLabel).setVisibility(View.VISIBLE);
         findViewById(R.id.leakCard).setVisibility(View.VISIBLE);
+        findViewById(R.id.runModeCard).setVisibility(View.VISIBLE);
+        findViewById(R.id.sitesCard).setVisibility(View.VISIBLE);
+        findViewById(R.id.directNotice).setVisibility(View.GONE);
+        highlightRunMode(s.optString("en_mode", ""));
         settingsReady = true;
         directSwitch.setEnabled(true);
 
         if (!proxyMode.isEmpty()) highlightMode(proxyMode);
         String state = s.optString("leak_state", "未配置");
         boolean dryRun = s.optBoolean("dry_run", false);
-        leakStatus.setText("状态：" + state + (dryRun ? "  DRY-RUN" : ""));
-        if ("OK".equalsIgnoreCase(state) || "ALLOWED".equalsIgnoreCase(state)) {
+        TextView chip = findViewById(R.id.statusChip);
+        boolean chipMismatch = s.optBoolean("mismatch", false)
+                || (!countryCode(s.optString("egress_loc", "")).isEmpty()
+                && !countryCode(s.optString("dns_geo", "")).isEmpty()
+                && !countryCode(s.optString("egress_loc", "")).equals(countryCode(s.optString("dns_geo", ""))));
+        if ("BLOCKED".equalsIgnoreCase(state)) {
+            chip.setText("已断开");
+            chip.setTextColor(Color.parseColor("#C62828"));
+        } else if (chipMismatch) {
+            chip.setText("不一致");
+            chip.setTextColor(Color.parseColor("#A15C00"));
+        } else if ("OK".equalsIgnoreCase(state) || "ALLOWED".equalsIgnoreCase(state)) {
+            chip.setText("正常");
+            chip.setTextColor(Color.parseColor("#0B8457"));
+        } else {
+            chip.setText("检测中");
+            chip.setTextColor(ThemeManager.muted(this));
+        }
+        boolean mismatch = s.optBoolean("mismatch", false);
+        String ipValue = s.optString("egress_ip", "");
+        String locValue = s.optString("egress_loc", "");
+        String dnsValue = s.optString("dns_geo", "");
+        String dnsIpValue = s.optString("dns_ip", "");
+        String ipCountry = countryCode(locValue);
+        String dnsCountry = countryCode(dnsValue);
+        if (!ipCountry.isEmpty() && !dnsCountry.isEmpty() && !ipCountry.equals(dnsCountry)) {
+            mismatch = true;
+        }
+        if (mismatch && !"BLOCKED".equalsIgnoreCase(state)) {
+            leakStatus.setText("状态：不一致" + (dryRun ? "  DRY-RUN" : ""));
+        } else {
+            leakStatus.setText("状态：" + state + (dryRun ? "  DRY-RUN" : ""));
+        }
+        if (mismatch) {
+            leakStatus.setTextColor(Color.parseColor("#F2B84B"));
+        } else if ("OK".equalsIgnoreCase(state) || "ALLOWED".equalsIgnoreCase(state)) {
             leakStatus.setTextColor(Color.parseColor("#35D07F"));
-        } else if ("LEAK".equalsIgnoreCase(state) || "SUSPECT".equalsIgnoreCase(state)) {
+        } else if ("LEAK".equalsIgnoreCase(state) || "MISMATCH".equalsIgnoreCase(state)
+                || "SUSPECT".equalsIgnoreCase(state)) {
             leakStatus.setTextColor(Color.parseColor("#F2B84B"));
         } else if ("BLOCKED".equalsIgnoreCase(state)) {
             leakStatus.setTextColor(Color.parseColor("#FF5D5D"));
         } else {
             leakStatus.setTextColor(Color.parseColor("#E8EEF6"));
         }
-        ipText.setText("IP: " + s.optString("egress_ip", "—") + "  " + s.optString("egress_loc", ""));
-        dnsText.setText("DNS: " + s.optString("dns_geo", "—") + "  " + s.optString("dns_ip", ""));
+        lastIpDisplay = "IP: " + (ipValue.isEmpty() ? "—" : ipValue + "  " + locValue);
+        lastDnsDisplay = "DNS: " + (dnsValue.isEmpty() ? "—" : dnsValue + (dnsIpValue.isEmpty() ? "" : "  " + dnsIpValue));
+        ipText.setText(lastIpDisplay);
+        dnsText.setText(lastDnsDisplay);
+    }
+
+    private String countryCode(String value) {
+        if (value == null) return "";
+        String v = value.toUpperCase(java.util.Locale.US);
+        if (v.contains("HONG KONG") || v.contains("香港")) return "HK";
+        if (v.contains("TAIWAN") || v.contains("台湾")) return "TW";
+        if (v.contains("SINGAPORE") || v.contains("新加坡")) return "SG";
+        if (v.contains("CHINA") || v.contains("中国")) return "CN";
+        if (v.contains("JAPAN") || v.contains("日本")) return "JP";
+        if (v.contains("UNITED STATES") || v.contains("美国")) return "US";
+        if (v.contains("KOREA") || v.contains("韩国")) return "KR";
+        if (v.contains("GERMANY") || v.contains("德国")) return "DE";
+        if (v.contains("UNITED KINGDOM") || v.contains("英国")) return "GB";
+        return "";
+    }
+
+    private void startLocalDiagnostics(String egressIp) {
+        webRtcStatus.setText("WebRTC: 检测中…");
+        stunStatus.setText("STUN: 检测中…");
+        purityStatus.setText("IP 纯净度: 检测中…");
+        sitesStatus.setText("正在检测 GitHub / Google / YouTube / HuggingFace…");
+        sitesContainer.removeAllViews();
+        final String ip = egressIp == null ? "" : egressIp;
+        WebRtcProbe.run(this, (ips, error) -> {
+            if (error != null) {
+                webRtcStatus.setText("WebRTC: 不可用");
+                return;
+            }
+            String leak = "";
+            for (String candidate : ips) {
+                if (!candidate.equals(ip)) { leak = candidate; break; }
+            }
+            if (ips.isEmpty()) webRtcStatus.setText("WebRTC: 未获取候选");
+            else if (!leak.isEmpty()) {
+                webRtcStatus.setText("WebRTC: 泄漏 " + leak);
+                webRtcStatus.setTextColor(Color.parseColor("#FF5D5D"));
+            } else {
+                webRtcStatus.setText("WebRTC: 与出口一致");
+                webRtcStatus.setTextColor(Color.parseColor("#35D07F"));
+            }
+        });
+        StunProbe.run(diagnosticsExecutor, (mapped, server, error) -> main.post(() -> {
+            if (mapped == null) {
+                stunStatus.setText("STUN: 不可用");
+            } else if (!ip.isEmpty() && !mapped.equals(ip)) {
+                stunStatus.setText("STUN: 泄漏 " + mapped);
+                stunStatus.setTextColor(Color.parseColor("#FF5D5D"));
+            } else {
+                stunStatus.setText("STUN: 与出口一致");
+                stunStatus.setTextColor(Color.parseColor("#35D07F"));
+            }
+        }));
+        diagnosticsExecutor.execute(() -> {
+            java.util.List<IpIntel.Source> sources = IpIntel.run(diagnosticsExecutor, ip);
+            main.post(() -> {
+                puritySources.clear();
+                puritySources.addAll(sources);
+                int bad = 0;
+                for (IpIntel.Source source : sources) if (source.bad) bad++;
+                purityStatus.setText("IP 纯净度: " + sources.size() + " 个来源"
+                        + (bad > 0 ? "  " + bad + " 个命中" : "  未命中") + "  点击查看");
+                purityStatus.setTextColor(bad > 0
+                        ? Color.parseColor("#F2B84B") : ThemeManager.muted(this));
+            });
+        });
+        diagnosticsExecutor.execute(() -> {
+            java.util.List<SiteProbe.Result> sites = SiteProbe.run(diagnosticsExecutor);
+            main.post(() -> {
+                sitesContainer.removeAllViews();
+                int ok = 0;
+                for (SiteProbe.Result r : sites) {
+                    if (r.code > 0) ok++;
+                    TextView row = new TextView(this);
+                    row.setText(r.name + "   " + (r.code > 0 ? r.ms + " ms" : "失败")
+                            + (r.error == null ? "" : "  " + r.error));
+                    row.setTextSize(12);
+                    row.setTextColor(r.code > 0 ? ThemeManager.text(this) : Color.parseColor("#C62828"));
+                    row.setPadding(0, dp(5), 0, dp(5));
+                    sitesContainer.addView(row);
+                }
+                sitesStatus.setText(ok + "/" + sites.size() + " 个站点可达");
+            });
+        });
+    }
+
+    private void showPuritySources() {
+        if (puritySources.isEmpty()) {
+            statusText.setText("尚未完成 IP 纯净度检测");
+            return;
+        }
+        Dialog dialog = new Dialog(this);
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setBackground(Ui.card(this));
+        panel.setPadding(dp(16), dp(12), dp(16), dp(12));
+        TextView title = new TextView(this);
+        title.setText("IP 纯净度来源");
+        title.setTextSize(17);
+        title.setTextColor(ThemeManager.text(this));
+        title.setTypeface(null, android.graphics.Typeface.BOLD);
+        panel.addView(title);
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        for (IpIntel.Source source : puritySources) {
+            TextView row = new TextView(this);
+            row.setText(source.name + "  " + source.status + "  " + source.ms + " ms\n" + source.detail);
+            row.setTextSize(12);
+            row.setTextColor(source.bad ? Color.parseColor("#C62828") : ThemeManager.muted(this));
+            row.setPadding(0, dp(7), 0, dp(7));
+            rows.addView(row);
+        }
+        scroll.addView(rows);
+        panel.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        dialog.setContentView(panel);
+        ThemeManager.applyViewTheme(this, panel);
+        Window window = dialog.getWindow();
+        if (window != null) {
+            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT,
+                    (int) (getResources().getDisplayMetrics().heightPixels * 0.65f));
+            window.setGravity(android.view.Gravity.BOTTOM);
+        }
+        dialog.show();
     }
 
     private void checkLeak() {
@@ -758,17 +1221,37 @@ public class ControlActivity extends Activity {
             statusText.setText("请先配置 LeakGuard 控制端（8081）");
             return;
         }
+        if (!checkInFlight.compareAndSet(false, true)) return;
+        Button checkButton = findViewById(R.id.checkButton);
+        checkButton.setEnabled(false);
+        checkButton.setText("检测中…");
         statusText.setText("检测中…");
         executor.execute(() -> {
             try {
                 JSONObject j = control.check();
                 main.post(() -> {
                     statusText.setText("检测完成");
-                    ipText.setText("IP: " + j.optString("ip", "—") + "  " + j.optString("loc", ""));
-                    dnsText.setText("DNS: " + j.optString("dns_txt", "—") + "  " + j.optString("dns_google", ""));
+                    String ip = j.optString("ip", "");
+                    String loc = j.optString("loc", "");
+                    String dns = j.optString("dns_txt", "");
+                    String dnsIp = j.optString("dns_google", "");
+                    if (!ip.isEmpty()) lastIpDisplay = "IP: " + ip + "  " + loc;
+                    if (!dns.isEmpty()) lastDnsDisplay = "DNS: " + dns + "  " + dnsIp;
+                    ipText.setText(lastIpDisplay);
+                    dnsText.setText(lastDnsDisplay);
+                    checkInFlight.set(false);
+                    checkButton.setEnabled(true);
+                    checkButton.setText("检测");
+                    loadControlStatus();
+                    startLocalDiagnostics(ip);
                 });
             } catch (Exception e) {
-                main.post(() -> statusText.setText("检测失败：" + e.getMessage()));
+                main.post(() -> {
+                    statusText.setText("检测失败：" + e.getMessage());
+                    checkInFlight.set(false);
+                    checkButton.setEnabled(true);
+                    checkButton.setText("检测");
+                });
             }
         });
     }
@@ -849,7 +1332,7 @@ public class ControlActivity extends Activity {
     @Override
     protected void onDestroy() {
         executor.shutdownNow();
-        if (skeleton != null) skeleton.stop();
+        diagnosticsExecutor.shutdownNow();
         super.onDestroy();
     }
 }

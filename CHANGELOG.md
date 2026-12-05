@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.0.0 — safety, diagnostics and three-page control
+
+- Three-page swipe control: overview, nodes, advanced.
+- WebRTC/STUN, keyless IP reputation, and site probes.
+- Subscription fetch/validation, usage display, router config upload.
+- First-frame skeleton removed; card spacing and light/dark fixes.
+- Notification check coalescing; mismatch is no longer shown as OK.
+- Run mode cards with two-line labels.
+
+## 1.4.0 — logs, theme and foreground alerts
+
+- Logs split into ANR / request-runtime / crash; open a half-sheet with
+  export-to-Download and copy.
+- Runtime request logging and a main-thread ANR watchdog.
+- Light / dark / follow-system theme, applied across screens.
+- IP/DNS leak or mismatch now opens a foreground dialog with
+  continue/block actions; high-priority notification remains for background.
+
 ## 1.3.0 — WebSocket speed, group sheets, settings and release
 
 - Live speed from the Clash `/traffic` WebSocket, not 2s polling.

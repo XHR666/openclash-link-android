@@ -27,6 +27,10 @@ public class SkeletonView extends View {
 
     public SkeletonView(Context context, AttributeSet attrs) {
         super(context, attrs);
+        if (!ThemeManager.isDark(context)) {
+            cardColor = Color.parseColor("#E7EDF4");
+            hiColor = Color.parseColor("#F5F8FC");
+        }
         setWillNotDraw(false);
         setClickable(false);
         setFocusable(false);

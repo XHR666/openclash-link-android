@@ -166,9 +166,13 @@ do_check() {
   elif [ "$blocked" = "1" ]; then
     state="BLOCKED"
     if [ "$match_count" -ge 3 ]; then recoverable=1; fi
-  elif [ "$mismatch" = "1" ] && [ "$count" -ge 2 ]; then
+  elif [ "$mismatch" = "1" ]; then
+    # A single confirmed IP/DNS country mismatch is already actionable.
+    # Do not keep the UI at OK while waiting for the second sample.
+    state="MISMATCH"
     leak_since=$(read_int_file "$LEAK_SINCE_FILE")
-    if [ "$leak_since" -gt 0 ] && [ $(( $(now) - leak_since )) -ge "$GRACE_SECONDS" ]; then
+    if [ "$count" -ge 2 ] && [ "$leak_since" -gt 0 ] \
+        && [ $(( $(now) - leak_since )) -ge "$GRACE_SECONDS" ]; then
       if [ "$DRY_RUN" = "1" ]; then
         state="LEAK"
         blocked=0
@@ -178,8 +182,6 @@ do_check() {
         blocked=1
         state="BLOCKED"
       fi
-    else
-      state="LEAK"
     fi
   fi
 
@@ -202,7 +204,6 @@ case "$1" in
     write_int_file 0 "$MATCH_FILE"
     remove_block
     log "allow until $(cat "$ALLOWED_UNTIL_FILE")"
-    do_check
     echo '{"ok":true,"action":"allow"}'
     ;;
   block)
@@ -211,7 +212,6 @@ case "$1" in
     write_int_file 0 "$MATCH_FILE"
     apply_block
     log "manual block"
-    do_check
     echo '{"ok":true,"action":"block"}'
     ;;
   direct)

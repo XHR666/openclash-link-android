@@ -214,8 +214,7 @@ public class ControlActivity extends Activity {
         directSwitch.setEnabled(false);
         setBusy(true, "正在获取状态…");
         setContentVisible(false);
-        skeleton.setVisibility(View.VISIBLE);
-        skeleton.start();
+        skeleton.setVisibility(View.GONE);
         refreshLayout.setRefreshing(true);
 
         executor.execute(() -> {

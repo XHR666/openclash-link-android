@@ -81,8 +81,8 @@ EOF
 }
 
 do_check() {
-  local ip loc resolver dns_ip dns_geo dns_cc mismatch count allowed_until blocked state recoverable leak_since
-  ip=""; loc=""; resolver=""; dns_ip=""; dns_geo=""; dns_cc=""; mismatch=0
+  local ip loc resolver dns_ip dns_geo dns_geo_cc dns_cc mismatch count allowed_until blocked state recoverable leak_since
+  ip=""; loc=""; resolver=""; dns_ip=""; dns_geo=""; dns_geo_cc=""; dns_cc=""; mismatch=0
   PROXY_MODE=$(uci -q get openclash.config.proxy_mode 2>/dev/null || echo unknown)
 
   if [ -f /tmp/oc-direct.active ] || [ "$PROXY_MODE" = "direct" ]; then
@@ -116,7 +116,20 @@ do_check() {
   [ -n "$edns_geo" ] && dns_geo="$edns_geo"
   [ -z "$dns_geo" ] && dns_geo="$dns_cc"
 
+  case "$dns_geo" in
+    *"Hong Kong"*|*"香港"*) dns_geo_cc=HK ;;
+    *Singapore*|*"新加坡"*) dns_geo_cc=SG ;;
+    *Taiwan*|*"台湾"*) dns_geo_cc=TW ;;
+    *China*|*"中国"*) dns_geo_cc=CN ;;
+    *Japan*|*"日本"*) dns_geo_cc=JP ;;
+    *"United States"*|*"美国"*) dns_geo_cc=US ;;
+    *Korea*|*"韩国"*) dns_geo_cc=KR ;;
+    *Germany*|*"德国"*) dns_geo_cc=DE ;;
+  esac
   if [ -n "$loc" ] && [ -n "$dns_cc" ] && [ "$loc" != "$dns_cc" ]; then
+    mismatch=1
+  fi
+  if [ -n "$loc" ] && [ -n "$dns_geo_cc" ] && [ "$loc" != "$dns_geo_cc" ]; then
     mismatch=1
   fi
   # If a proxy is enabled but the observed egress is China, the proxy is not

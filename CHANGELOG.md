@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.2.1 — skeleton and direct-mode test fixes
+
+- Skeleton only on the device list's first load and explicit pull-to-refresh;
+  returning from a device no longer flashes it.
+- No skeleton in the control screen or direct mode.
+- Direct off now falls back to `rule` if the saved proxy mode was itself
+  `direct`; verified live: direct on in 1s, direct off in 5s.
+- Direct mode uses CN DNS; normal restores the proxy DNS upstream.
+- EDNS country names are compared with egress country.
+
 ## 1.2.0 — list refresh, skeletons and direct-mode fixes
 
 - Pull-to-refresh on device list and control screen.

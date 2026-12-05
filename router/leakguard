@@ -126,10 +126,11 @@ do_check() {
     *Korea*|*"韩国"*) dns_geo_cc=KR ;;
     *Germany*|*"德国"*) dns_geo_cc=DE ;;
   esac
-  if [ -n "$loc" ] && [ -n "$dns_cc" ] && [ "$loc" != "$dns_cc" ]; then
-    mismatch=1
-  fi
-  if [ -n "$loc" ] && [ -n "$dns_geo_cc" ] && [ "$loc" != "$dns_geo_cc" ]; then
+  # EDNS-reported country is the primary signal. Resolver-IP GeoIP is only
+  # a fallback, because GeoIP databases can disagree with the resolver path.
+  if [ -n "$loc" ] && [ -n "$dns_geo_cc" ]; then
+    [ "$loc" != "$dns_geo_cc" ] && mismatch=1
+  elif [ -n "$loc" ] && [ -n "$dns_cc" ] && [ "$loc" != "$dns_cc" ]; then
     mismatch=1
   fi
   # If a proxy is enabled but the observed egress is China, the proxy is not

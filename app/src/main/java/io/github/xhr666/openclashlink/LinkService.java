@@ -18,6 +18,8 @@ import android.graphics.drawable.Icon;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.SystemClock;
+import android.os.Handler;
+import android.os.Looper;
 
 import org.json.JSONObject;
 
@@ -33,6 +35,7 @@ import okhttp3.WebSocketListener;
 
 public class LinkService extends Service {
     public static final String ACTION_CHECK = "io.github.xhr666.openclashlink.CHECK";
+    public static final String ACTION_PREVIEW = "io.github.xhr666.openclashlink.PREVIEW";
     public static final String ACTION_ALERT = "io.github.xhr666.openclashlink.LEAK_ALERT";
     private static final String CHANNEL_ID = "openclash_link_status_v2";
     private static final int NOTIFICATION_ID = 1001;
@@ -52,6 +55,8 @@ public class LinkService extends Service {
     private String trafficKey = "";
     private WindowManager overlayWindow;
     private View overlayView;
+    private volatile boolean overlayPreview = false;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private volatile double wsDown = -1;
     private volatile double wsUp = -1;
     private volatile long wsAt = 0;
@@ -210,9 +215,12 @@ public class LinkService extends Service {
         boolean newAlert = alert && !state.equals(lastAlertState);
         lastAlertState = alert ? state : "";
         if (newAlert) {
-            if (!App.isForeground() && Settings.canDrawOverlays(this)) {
+            if (Settings.canDrawOverlays(this)) {
                 showAlertOverlay(title, text);
             } else {
+                AppLog.log("overlay", "permission denied");
+            }
+            if (App.isForeground()) {
                 Intent broadcast = new Intent(ACTION_ALERT).setPackage(getPackageName());
                 broadcast.putExtra("title", title);
                 broadcast.putExtra("text", text);
@@ -220,7 +228,7 @@ public class LinkService extends Service {
             }
             AppLog.log("service", "alert " + title);
         }
-        if (!alert) hideAlertOverlay();
+        if (!alert && !overlayPreview) hideAlertOverlay();
         String speedLine = downRate >= 0
                 ? "下行 " + formatRate(downRate) + "   上行 " + formatRate(upRate)
                 : "下行 --   上行 --";
@@ -253,8 +261,21 @@ public class LinkService extends Service {
     }
 
     private void showAlertOverlay(String title, String text) {
-        hideAlertOverlay();
-        if (!Settings.canDrawOverlays(this)) return;
+        showAlertOverlay(title, text, false);
+    }
+
+    private void showAlertOverlay(String title, String text, boolean preview) {
+        mainHandler.post(() -> showAlertOverlayOnMain(title, text, preview));
+    }
+
+    private void showAlertOverlayOnMain(String title, String text, boolean preview) {
+        hideAlertOverlayNow();
+        overlayPreview = preview;
+        android.util.Log.i("OpenClashLink", "overlay permission=" + Settings.canDrawOverlays(this));
+        if (!Settings.canDrawOverlays(this)) {
+            AppLog.log("overlay", "permission false");
+            return;
+        }
         overlayWindow = (WindowManager) getSystemService(WINDOW_SERVICE);
         if (overlayWindow == null) return;
         LinearLayout panel = new LinearLayout(this);
@@ -280,27 +301,29 @@ public class LinkService extends Service {
 
         LinearLayout actions = new LinearLayout(this);
         actions.setGravity(Gravity.END);
-        Button allow = new Button(this);
-        allow.setText("继续使用");
-        allow.setAllCaps(false);
-        Ui.secondary(allow);
-        allow.setOnClickListener(v -> overlayAction("allow"));
-        Button block = new Button(this);
-        block.setText("立即断网");
-        block.setAllCaps(false);
-        Ui.secondary(block);
-        block.setTextColor(ThemeManager.isDark(this)
-                ? android.graphics.Color.parseColor("#FF7A7A")
-                : android.graphics.Color.parseColor("#C62828"));
-        block.setOnClickListener(v -> overlayAction("block"));
+        if (!preview) {
+            Button allow = new Button(this);
+            allow.setText("继续使用");
+            allow.setAllCaps(false);
+            Ui.secondary(allow);
+            allow.setOnClickListener(v -> overlayAction("allow"));
+            Button block = new Button(this);
+            block.setText("立即断网");
+            block.setAllCaps(false);
+            Ui.secondary(block);
+            block.setTextColor(ThemeManager.isDark(this)
+                    ? android.graphics.Color.parseColor("#FF7A7A")
+                    : android.graphics.Color.parseColor("#C62828"));
+            block.setOnClickListener(v -> overlayAction("block"));
+            actions.addView(allow);
+            actions.addView(block);
+        }
         TextView close = new TextView(this);
         close.setText("关闭");
         close.setTextSize(13);
         close.setTextColor(ThemeManager.muted(this));
         close.setPadding(dp(12), dp(12), dp(12), dp(12));
         close.setOnClickListener(v -> hideAlertOverlay());
-        actions.addView(allow);
-        actions.addView(block);
         actions.addView(close);
         panel.addView(actions);
 
@@ -317,7 +340,11 @@ public class LinkService extends Service {
         try {
             overlayWindow.addView(panel, lp);
             overlayView = panel;
+            android.util.Log.i("OpenClashLink", "overlay shown " + title);
+            AppLog.log("overlay", "shown " + title);
         } catch (Exception e) {
+            android.util.Log.e("OpenClashLink", "overlay add failed", e);
+            AppLog.log("overlay", "addView failed: " + e);
             overlayWindow = null;
             overlayView = null;
         }
@@ -336,6 +363,10 @@ public class LinkService extends Service {
     }
 
     private void hideAlertOverlay() {
+        mainHandler.post(this::hideAlertOverlayNow);
+    }
+
+    private void hideAlertOverlayNow() {
         if (overlayWindow != null && overlayView != null) {
             try {
                 overlayWindow.removeView(overlayView);
@@ -344,6 +375,8 @@ public class LinkService extends Service {
         }
         overlayWindow = null;
         overlayView = null;
+        overlayPreview = false;
+        AppLog.log("overlay", "hidden");
     }
 
     private void ensureTraffic(Profile profile) {
@@ -480,6 +513,8 @@ public class LinkService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && ACTION_CHECK.equals(intent.getAction())) {
             requestCheck();
+        } else if (intent != null && ACTION_PREVIEW.equals(intent.getAction())) {
+            showAlertOverlay("测试悬浮提醒", "这是在其他应用上方显示的提醒预览。", true);
         }
         return START_STICKY;
     }

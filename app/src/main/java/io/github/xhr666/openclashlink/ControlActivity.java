@@ -21,6 +21,7 @@ import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -416,61 +417,94 @@ public class ControlActivity extends Activity {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setBackground(Ui.card(this));
-        card.setPadding(dp(12), dp(10), dp(12), dp(10));
+        card.setPadding(dp(14), dp(12), dp(14), dp(12));
         LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        cardParams.topMargin = dp(12);
+        cardParams.topMargin = dp(10);
         card.setLayoutParams(cardParams);
 
         String groupName = group.optString("name", "");
         String now = group.optString("now", "");
         TextView header = new TextView(this);
-        header.setText(groupName + "\n当前：" + (NodeScanner.isRealNode(now) ? now : "未选择"));
+        header.setText(groupName + "\n当前 " + (NodeScanner.isRealNode(now) ? now : "未选择")
+                + "   选择  ›");
         header.setTextColor(Color.parseColor("#E8EEF6"));
         header.setTextSize(14);
-        header.setPadding(dp(12), dp(10), dp(12), dp(10));
+        header.setPadding(dp(2), dp(2), dp(2), dp(2));
+        header.setOnClickListener(v -> showGroupSheet(groupName, all, now));
         card.addView(header);
+        return card;
+    }
 
-        LinearLayout nodes = new LinearLayout(this);
-        nodes.setOrientation(LinearLayout.VERTICAL);
-        nodes.setVisibility(View.GONE);
-        header.setOnClickListener(v -> nodes.setVisibility(
-                nodes.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE));
+    private void showGroupSheet(String groupName, JSONArray all, String now) {
+        Dialog dialog = new Dialog(this);
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setBackground(Ui.card(this));
+        panel.setPadding(dp(14), dp(12), dp(14), dp(10));
 
+        TextView title = new TextView(this);
+        title.setText(groupName);
+        title.setTextColor(Color.parseColor("#E8EEF6"));
+        title.setTextSize(18);
+        title.setTypeface(null, android.graphics.Typeface.BOLD);
+        panel.addView(title);
+        TextView sub = new TextView(this);
+        sub.setText("当前  " + now);
+        sub.setTextColor(Color.parseColor("#93A1B3"));
+        sub.setTextSize(12);
+        sub.setPadding(0, dp(4), 0, dp(8));
+        panel.addView(sub);
+
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
         for (int i = 0; i < all.length(); i++) {
             String nodeName = all.optString(i, "");
             if (!NodeScanner.isRealNode(nodeName)) continue;
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(dp(12), dp(4), dp(12), dp(4));
-
-            Button node = new Button(this);
-            node.setText(nodeName);
-            node.setAllCaps(false);
-            node.setTextSize(12);
-            node.setSingleLine(true);
-            node.setTextColor(nodeName.equals(now) ? Color.parseColor("#BCD2FF") : Color.parseColor("#E8EEF6"));
-            node.setOnClickListener(v -> switchNode(groupName, nodeName));
-            LinearLayout.LayoutParams nodeParams = new LinearLayout.LayoutParams(
+            row.setPadding(dp(10), dp(12), dp(10), dp(12));
+            if (nodeName.equals(now)) {
+                row.setBackgroundColor(Color.parseColor("#1A2638"));
+            }
+            TextView name = new TextView(this);
+            name.setText(nodeName);
+            name.setTextColor(nodeName.equals(now)
+                    ? Color.parseColor("#4F8CFF") : Color.parseColor("#E8EEF6"));
+            name.setTextSize(14);
+            LinearLayout.LayoutParams nameLp = new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
-            node.setLayoutParams(nodeParams);
-
+            row.addView(name, nameLp);
             TextView latency = new TextView(this);
             Integer d = latencies.get(nodeName);
-            latency.setText(d == null ? "--" : (d > 0 ? d + "ms" : "×"));
+            latency.setText(d == null ? "--" : (d > 0 ? d + " ms" : "×"));
             latency.setTextColor(Color.parseColor("#93A1B3"));
-            latency.setTextSize(11);
-            latency.setGravity(Gravity.END);
-            latency.setMinWidth(dp(54));
-            latencyViews.put(nodeName, latency);
-
-            row.addView(node);
+            latency.setTextSize(12);
             row.addView(latency);
-            nodes.addView(row);
+            row.setOnClickListener(v -> {
+                dialog.dismiss();
+                if (!nodeName.equals(now)) switchNode(groupName, nodeName);
+            });
+            list.addView(row);
         }
-        card.addView(nodes);
-        return card;
+        scroll.addView(list);
+        panel.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        dialog.setContentView(panel);
+        Window window = dialog.getWindow();
+        if (window != null) {
+            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            int height = (int) (getResources().getDisplayMetrics().heightPixels * 0.62f);
+            window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, height);
+            window.setGravity(Gravity.BOTTOM);
+            WindowManager.LayoutParams lp = window.getAttributes();
+            lp.dimAmount = 0.55f;
+            window.setAttributes(lp);
+            window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+        }
+        dialog.show();
     }
 
     private void startScan() {

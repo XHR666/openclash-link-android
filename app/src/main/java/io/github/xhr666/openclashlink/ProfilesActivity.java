@@ -55,6 +55,8 @@ public class ProfilesActivity extends Activity {
         refreshLayout.setOnRefreshListener(() -> refresh(false));
         Ui.primary(findViewById(R.id.addProfileButton));
         findViewById(R.id.addProfileButton).setOnClickListener(v -> openEdit(null));
+        findViewById(R.id.settingsButton).setOnClickListener(v ->
+                startActivity(new Intent(this, SettingsActivity.class)));
     }
 
     @Override

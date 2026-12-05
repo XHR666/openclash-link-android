@@ -18,6 +18,11 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.WebSocket;
+import okhttp3.WebSocketListener;
+
 public class LinkService extends Service {
     private static final String CHANNEL_ID = "openclash_link_status_v2";
     private static final int NOTIFICATION_ID = 1001;
@@ -28,6 +33,22 @@ public class LinkService extends Service {
     private double lastUp = -1;
     private long lastTime = 0;
     private String lastAlertState = "";
+
+    private final OkHttpClient wsClient = new OkHttpClient.Builder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .build();
+    private WebSocket trafficSocket;
+    private String trafficKey = "";
+    private volatile double wsDown = -1;
+    private volatile double wsUp = -1;
+    private volatile long wsAt = 0;
+
+    private String lastTitle = "OpenClash Link";
+    private String lastIpLine = "IP  —";
+    private String lastDnsLine = "DNS  —";
+    private String lastSpeedLine = "下行 --   上行 --";
+    private boolean lastActions = false;
 
     @Override
     public void onCreate() {
@@ -48,11 +69,13 @@ public class LinkService extends Service {
         boolean alert = false;
 
         if (profile == null) {
+            closeTraffic();
             notifyOne(title, "下行 --   上行 --",
                     "下行 --   上行 --\nIP  —\nDNS  —", false, false);
             return;
         }
 
+        ensureTraffic(profile);
         ClashClient clash = new ClashClient(profile.controllerUrl, profile.controllerSecret);
         ControlClient control = new ControlClient(profile.controlUrl, profile.controlToken);
 
@@ -66,20 +89,23 @@ public class LinkService extends Service {
 
         double downRate = -1;
         double upRate = -1;
-        if (clash.isConfigured()) {
+        long trafficNow = SystemClock.elapsedRealtime();
+        if (wsAt > 0 && trafficNow - wsAt < 5000) {
+            downRate = Math.max(0, wsDown);
+            upRate = Math.max(0, wsUp);
+        } else if (clash.isConfigured()) {
             try {
                 JSONObject conn = clash.connections();
                 double down = conn.optDouble("downloadTotal", -1);
                 double up = conn.optDouble("uploadTotal", -1);
-                long now = SystemClock.elapsedRealtime();
                 if (lastTime > 0 && down >= 0 && up >= 0) {
-                    double seconds = Math.max(1, (now - lastTime) / 1000.0);
+                    double seconds = Math.max(1, (trafficNow - lastTime) / 1000.0);
                     downRate = Math.max(0, (down - lastDown) / seconds);
                     upRate = Math.max(0, (up - lastUp) / seconds);
                 }
                 lastDown = down;
                 lastUp = up;
-                lastTime = now;
+                lastTime = trafficNow;
             } catch (Exception ignored) {
             }
         }
@@ -156,6 +182,11 @@ public class LinkService extends Service {
         String dnsLine = status != null
                 ? "DNS  " + (dns.isEmpty() ? "—" : dns)
                 : "DNS  —";
+        lastTitle = title;
+        lastSpeedLine = speedLine;
+        lastIpLine = ipLine;
+        lastDnsLine = dnsLine;
+        lastActions = hasAction;
         notifyOne(title, speedLine, speedLine + "\n" + ipLine + "\n" + dnsLine, hasAction, newAlert);
     }
 
@@ -163,6 +194,65 @@ public class LinkService extends Service {
         Notification notification = buildNotification(title, summary, bigText, actions, alert);
         NotificationManager manager = getSystemService(NotificationManager.class);
         if (manager != null) manager.notify(NOTIFICATION_ID, notification);
+    }
+
+    private void ensureTraffic(Profile profile) {
+        String key = profile.id + "|" + profile.controllerUrl + "|" + profile.controllerSecret;
+        if (key.equals(trafficKey) && trafficSocket != null) return;
+        closeTraffic();
+        String base = profile.controllerUrl == null ? "" : profile.controllerUrl.trim();
+        while (base.endsWith("/")) base = base.substring(0, base.length() - 1);
+        String ws;
+        if (base.startsWith("https://")) ws = "wss://" + base.substring("https://".length());
+        else if (base.startsWith("http://")) ws = "ws://" + base.substring("http://".length());
+        else return;
+        trafficKey = key;
+        Request request = new Request.Builder()
+                .url(ws + "/traffic")
+                .header("Authorization", "Bearer " + profile.controllerSecret)
+                .build();
+        trafficSocket = wsClient.newWebSocket(request, new WebSocketListener() {
+            @Override
+            public void onMessage(WebSocket webSocket, String text) {
+                try {
+                    JSONObject o = new JSONObject(text);
+                    wsDown = o.optDouble("down", 0);
+                    wsUp = o.optDouble("up", 0);
+                    wsAt = SystemClock.elapsedRealtime();
+                    publishLiveSpeed();
+                } catch (Exception ignored) {
+                }
+            }
+
+            @Override
+            public void onClosed(WebSocket webSocket, int code, String reason) {
+                trafficSocket = null;
+                trafficKey = "";
+            }
+
+            @Override
+            public void onFailure(WebSocket webSocket, Throwable t, okhttp3.Response response) {
+                trafficSocket = null;
+                trafficKey = "";
+            }
+        });
+    }
+
+    private void publishLiveSpeed() {
+        if (wsAt == 0) return;
+        String speed = "下行 " + formatRate(Math.max(0, wsDown))
+                + "   上行 " + formatRate(Math.max(0, wsUp));
+        lastSpeedLine = speed;
+        notifyOne(lastTitle, speed,
+                speed + "\n" + lastIpLine + "\n" + lastDnsLine, lastActions, false);
+    }
+
+    private void closeTraffic() {
+        if (trafficSocket != null) {
+            trafficSocket.close(1000, "service stop");
+            trafficSocket = null;
+        }
+        trafficKey = "";
     }
 
     private static String formatRate(double bytesPerSecond) {
@@ -235,6 +325,7 @@ public class LinkService extends Service {
     @Override
     public void onDestroy() {
         if (scheduler != null) scheduler.shutdownNow();
+        closeTraffic();
         super.onDestroy();
     }
 

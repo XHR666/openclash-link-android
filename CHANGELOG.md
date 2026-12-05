@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.0 — WebSocket speed, group sheets, settings and release
+
+- Live speed from the Clash `/traffic` WebSocket, not 2s polling.
+- Proxy groups open a half-screen node selector.
+- Settings screen with version, update check, GitHub link and crash log.
+- Repository public and first GitHub release.
+
 ## 1.2.8 — three-line notification
 
 - Notification body is exactly three lines: down/up speed, IP, DNS.

@@ -73,6 +73,14 @@ public class SettingsActivity extends Activity {
             }
         });
         findViewById(R.id.githubButton).setOnClickListener(v -> open(releaseUrl));
+        findViewById(R.id.previewOverlayButton).setOnClickListener(v -> {
+            Intent preview = new Intent(this, LinkService.class);
+            preview.setAction(LinkService.ACTION_PREVIEW);
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(preview);
+            else startService(preview);
+            moveTaskToBack(true);
+            NoticeBar.show(this, "已发送悬浮提醒，切换到其他应用查看");
+        });
         findViewById(R.id.clearLogsButton).setOnClickListener(v -> {
             AppLog.clearAll();
             refreshLogSummaries();

@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.2.0 — list refresh, skeletons and direct-mode fixes
+
+- Pull-to-refresh on device list and control screen.
+- Skeleton loading placeholders; controls remain hidden/disabled until data
+  is actually loaded.
+- Replaced the native overflow menu with a custom dark action sheet.
+- Direct-mode probe recognizes the control endpoint even when OpenClash is
+  stopped, so a direct device no longer shows "unreachable".
+- Direct mode switches AdGuard upstream to CN DNS; normal mode restores the
+  saved upstream.
+- Tablet IP/MAC added to OpenClash access-control blacklist.
+- Typography and hairline cleanup; removed midpoint separators.
+
 ## 1.1.2 — true direct mode
 
 - Direct mode now stops OpenClash instead of only changing UCI proxy_mode,

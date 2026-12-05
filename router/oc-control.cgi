@@ -3,6 +3,9 @@
 TOKEN_FILE=${LEAKGUARD_TOKEN_FILE:-/etc/leakguard.token}
 NMB_FILE=${LEAKGUARD_NMB_FILE:-/etc/openclash/nmb.yaml}
 LEAK_STATUS=${LEAKGUARD_STATUS_FILE:-/tmp/leakguard/status.json}
+ADGUARD_YAML=${ADGUARD_YAML:-/etc/adguardhome/adguardhome.yaml}
+DIRECT_DIR=/tmp/oc-direct
+ADGUARD_INIT=${ADGUARD_INIT:-/etc/init.d/adguardhome}
 LEAKGUARD_BIN=${LEAKGUARD_BIN:-/usr/sbin/leakguard}
 OC_RESTART=${OC_RESTART:-/etc/init.d/openclash}
 TOKEN=$(cat "$TOKEN_FILE" 2>/dev/null || true)
@@ -48,6 +51,34 @@ leak_status_json() {
     "$state" "$blocked" "$recoverable" "$ip" "$loc" "$dns_ip" "$dns_geo" "$rx" "$tx"
 }
 
+direct_dns_on() {
+    mkdir -p "$DIRECT_DIR"
+    [ -f "$DIRECT_DIR/adguardhome.yaml.bak" ] || cp "$ADGUARD_YAML" "$DIRECT_DIR/adguardhome.yaml.bak"
+    awk '
+      BEGIN { up=0 }
+      /^  upstream_dns:/ {
+        print
+        print "    - 223.5.5.5"
+        print "    - 119.29.29.29"
+        up=1
+        next
+      }
+      up && /^  [^ ]/ { up=0; print; next }
+      up { next }
+      { print }
+    ' "$DIRECT_DIR/adguardhome.yaml.bak" > "$ADGUARD_YAML.tmp"
+    mv "$ADGUARD_YAML.tmp" "$ADGUARD_YAML"
+    "$ADGUARD_INIT" restart >/dev/null 2>&1 || true
+}
+
+direct_dns_off() {
+    if [ -f "$DIRECT_DIR/adguardhome.yaml.bak" ]; then
+        cp "$DIRECT_DIR/adguardhome.yaml.bak" "$ADGUARD_YAML"
+        rm -f "$DIRECT_DIR/adguardhome.yaml.bak"
+        "$ADGUARD_INIT" restart >/dev/null 2>&1 || true
+    fi
+}
+
 case "$action" in
   status)
     pm=$(uci_get openclash.config.proxy_mode)
@@ -88,6 +119,7 @@ case "$action" in
     uci_get openclash.config.en_mode > /tmp/oc-direct/en_mode
     uci_get openclash.config.operation_mode > /tmp/oc-direct/operation_mode
     touch /tmp/oc-direct.active
+    direct_dns_on
     uci set openclash.config.proxy_mode=direct
     uci commit openclash
     /usr/sbin/leakguard direct 1 >/dev/null 2>&1 || true
@@ -108,6 +140,7 @@ case "$action" in
     fi
     uci commit openclash
     rm -f /tmp/oc-direct.active
+    direct_dns_off
     /usr/sbin/leakguard direct 0 >/dev/null 2>&1 || true
     /etc/init.d/openclash start >/dev/null 2>&1 || true
     printf '{"ok":true,"action":"direct_off"}\n'

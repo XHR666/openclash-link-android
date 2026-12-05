@@ -42,7 +42,7 @@ public class LinkService extends Service {
 
     private void tick() {
         Profile profile = ProfileStore.getActive(this);
-        String title = "OpenClash Link · 未添加设备";
+        String title = "OpenClash Link  未添加设备";
         String text = "打开 App 添加路由器";
         boolean hasAction = false;
         boolean alert = false;
@@ -110,38 +110,38 @@ public class LinkService extends Service {
             boolean hasEvidence = !"".equals(ip) && !"—".equals(ip)
                     && !"".equals(dns) && !"—".equals(dns);
             if (direct) {
-                title = "OpenClash Link · 直连模式";
+                title = "OpenClash Link  直连模式";
                 text = "未使用代理，便于配置路由器";
                 hasAction = false;
             } else if (!hasEvidence && !blocked) {
-                title = "OpenClash Link · 状态获取中";
+                title = "OpenClash Link  状态获取中";
                 text = "LeakGuard 尚未完成首次检测";
             } else if (blocked || "BLOCKED".equalsIgnoreCase(state)) {
                 boolean recoverable = status.optBoolean("recoverable", false);
-                title = recoverable ? "OpenClash Link · 已恢复一致" : "OpenClash Link · 已断开";
-                text = recoverable ? "网络仍断开；点继续使用恢复" : "正在重新检测 · IP " + ip + " · DNS " + dns;
+                title = recoverable ? "OpenClash Link  已恢复一致" : "OpenClash Link  已断开";
+                text = recoverable ? "网络仍断开；点继续使用恢复" : "正在重新检测  IP " + ip + "  DNS " + dns;
                 hasAction = true;
                 alert = true;
             } else if ("LEAK".equalsIgnoreCase(state) || "SUSPECT".equalsIgnoreCase(state)
                     || "NO_PROXY".equalsIgnoreCase(state)) {
-                title = "OpenClash Link · 检测到不一致";
-                text = "IP " + ip + " (" + loc + ") · DNS " + dns + (dryRun ? " · DRY-RUN" : "");
+                title = "OpenClash Link  检测到不一致";
+                text = "IP " + ip + " (" + loc + ")  DNS " + dns + (dryRun ? "  DRY-RUN" : "");
                 hasAction = true;
                 alert = true;
             } else if (!"OK".equalsIgnoreCase(state) && !"ALLOWED".equalsIgnoreCase(state)) {
-                title = "OpenClash Link · " + state;
-                text = "IP " + ip + " (" + loc + ") · DNS " + dns;
+                title = "OpenClash Link  " + state;
+                text = "IP " + ip + " (" + loc + ")  DNS " + dns;
             } else {
-                title = "OpenClash Link · 正常";
-                text = "IP " + ip + " (" + loc + ") · DNS " + dns;
+                title = "OpenClash Link  正常";
+                text = "IP " + ip + " (" + loc + ")  DNS " + dns;
             }
         } else if (clash.isConfigured()) {
-            title = "OpenClash Link · 控制器已连接";
+            title = "OpenClash Link  控制器已连接";
             text = "LeakGuard 控制端不可用";
         }
 
         if (downRate >= 0) {
-            text = "↓ " + formatRate(downRate) + "  ↑ " + formatRate(upRate) + " · " + text;
+            text = "↓ " + formatRate(downRate) + "  ↑ " + formatRate(upRate) + "  " + text;
         }
 
         boolean newAlert = alert && !state.equals(lastAlertState);

@@ -1,25 +1,29 @@
 package io.github.xhr666.openclashlink;
 
 import android.app.Activity;
+import android.app.Dialog;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.LinearLayout;
-import android.widget.PopupMenu;
 import android.widget.TextView;
 
-import java.text.SimpleDateFormat;
+import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
+
 import java.util.ArrayList;
-import java.util.Date;
 import java.util.List;
-import java.util.Locale;
+
+import org.json.JSONObject;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -31,7 +35,10 @@ public class ProfilesActivity extends Activity {
     private final List<Profile> profiles = new ArrayList<>();
     private LinearLayout container;
     private TextView emptyText;
+    private SwipeRefreshLayout refreshLayout;
+    private SkeletonView skeleton;
     private int generation = 0;
+    private int probePending = 0;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -40,6 +47,11 @@ public class ProfilesActivity extends Activity {
         Ui.applyInsets(this, findViewById(R.id.profilesScroll));
         container = findViewById(R.id.profilesContainer);
         emptyText = findViewById(R.id.emptyText);
+        refreshLayout = findViewById(R.id.profilesRefresh);
+        skeleton = findViewById(R.id.profilesSkeleton);
+        refreshLayout.setColorSchemeColors(Color.parseColor("#4F8CFF"));
+        refreshLayout.setProgressBackgroundColorSchemeColor(Color.parseColor("#141A22"));
+        refreshLayout.setOnRefreshListener(this::refresh);
         Ui.primary(findViewById(R.id.addProfileButton));
         findViewById(R.id.addProfileButton).setOnClickListener(v -> openEdit(null));
     }
@@ -67,7 +79,12 @@ public class ProfilesActivity extends Activity {
         profiles.addAll(ProfileStore.load(this));
         container.removeAllViews();
         emptyText.setVisibility(profiles.isEmpty() ? View.VISIBLE : View.GONE);
+        skeleton.setVisibility(View.VISIBLE);
+        skeleton.start();
+        refreshLayout.setRefreshing(true);
         final int gen = ++generation;
+        probePending = profiles.size();
+        if (probePending == 0) finishLoading();
         for (Profile p : profiles) {
             View card = buildCard(p, gen);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -76,6 +93,17 @@ public class ProfilesActivity extends Activity {
             container.addView(card, lp);
             probe(p, card, gen);
         }
+    }
+
+    private void finishLoading() {
+        refreshLayout.setRefreshing(false);
+        skeleton.stop();
+        skeleton.setVisibility(View.GONE);
+    }
+
+    private void probeDone() {
+        probePending--;
+        if (probePending <= 0) finishLoading();
     }
 
     private View buildCard(Profile p, int gen) {
@@ -138,30 +166,87 @@ public class ProfilesActivity extends Activity {
     }
 
     private void showMenu(View anchor, Profile p) {
-        PopupMenu menu = new PopupMenu(this, anchor);
-        menu.getMenu().add("编辑");
-        menu.getMenu().add("删除");
-        menu.setOnMenuItemClickListener(item -> {
-            if ("编辑".contentEquals(item.getTitle())) {
-                openEdit(p.id);
-            } else {
-                confirmDelete(p);
-            }
-            return true;
-        });
-        menu.show();
+        Dialog dialog = new Dialog(this);
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(Ui.dp(this, 8), Ui.dp(this, 8),
+                Ui.dp(this, 8), Ui.dp(this, 10));
+        panel.setBackground(Ui.card(this));
+        panel.addView(menuRow("编辑", v -> {
+            dialog.dismiss();
+            openEdit(p.id);
+        }));
+        panel.addView(menuRow("删除", v -> {
+            dialog.dismiss();
+            confirmDelete(p);
+        }));
+        panel.addView(menuRow("取消", v -> dialog.dismiss()));
+        dialog.setContentView(panel);
+        Window window = dialog.getWindow();
+        if (window != null) {
+            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            window.setGravity(Gravity.BOTTOM);
+            WindowManager.LayoutParams lp = window.getAttributes();
+            lp.dimAmount = 0.55f;
+            lp.width = ViewGroup.LayoutParams.MATCH_PARENT;
+            window.setAttributes(lp);
+            window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+        }
+        dialog.show();
+    }
+
+    private TextView menuRow(String text, View.OnClickListener click) {
+        TextView row = new TextView(this);
+        row.setText(text);
+        row.setTextColor(Color.parseColor("#E8EEF6"));
+        row.setTextSize(16);
+        row.setPadding(Ui.dp(this, 14), Ui.dp(this, 15),
+                Ui.dp(this, 14), Ui.dp(this, 15));
+        row.setOnClickListener(click);
+        return row;
     }
 
     private void confirmDelete(Profile p) {
-        new AlertDialog.Builder(this)
-                .setTitle("删除设备")
-                .setMessage("删除「" + p.name + "」？不会修改路由器配置。")
-                .setNegativeButton("取消", null)
-                .setPositiveButton("删除", (d, w) -> {
-                    ProfileStore.delete(this, p.id);
-                    refresh();
-                })
-                .show();
+        Dialog dialog = new Dialog(this);
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(Ui.dp(this, 20), Ui.dp(this, 18),
+                Ui.dp(this, 20), Ui.dp(this, 14));
+        panel.setBackground(Ui.card(this));
+        TextView title = new TextView(this);
+        title.setText("删除设备");
+        title.setTextColor(Color.parseColor("#E8EEF6"));
+        title.setTextSize(18);
+        title.setTypeface(null, android.graphics.Typeface.BOLD);
+        panel.addView(title);
+        TextView body = new TextView(this);
+        body.setText("删除「" + p.name + "」？不会修改路由器配置。");
+        body.setTextColor(Color.parseColor("#93A1B3"));
+        body.setTextSize(14);
+        body.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 8));
+        panel.addView(body);
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.setGravity(Gravity.END);
+        TextView cancel = menuRow("取消", v -> dialog.dismiss());
+        TextView delete = menuRow("删除", v -> {
+            dialog.dismiss();
+            ProfileStore.delete(this, p.id);
+            refresh();
+        });
+        delete.setTextColor(Color.parseColor("#FF6B6B"));
+        buttons.addView(cancel);
+        buttons.addView(delete);
+        panel.addView(buttons);
+        dialog.setContentView(panel);
+        Window window = dialog.getWindow();
+        if (window != null) {
+            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
+        dialog.show();
     }
 
     private void openControl(Profile p) {
@@ -175,28 +260,50 @@ public class ProfilesActivity extends Activity {
         if (status == null) return;
         executor.execute(() -> {
             boolean reachable = false;
-            // Do not let a single transient timeout turn a working device into
-            // "unreachable"; retry once before publishing the result.
-            for (int attempt = 0; attempt < 2 && !reachable; attempt++) {
-                try {
-                    new ClashClient(p.controllerUrl, p.controllerSecret).configs();
+            boolean direct = false;
+            boolean controlOk = false;
+            String state = "未响应  点进去重试";
+            int color = Color.parseColor("#5B6B7D");
+            try {
+                JSONObject s = new ControlClient(p.controlUrl, p.controlToken).status();
+                controlOk = true;
+                direct = s.optBoolean("direct", false)
+                        || "direct".equals(s.optString("proxy_mode", ""));
+                if (direct) {
                     reachable = true;
-                } catch (Exception ignored) {
+                    state = "直连模式  可达";
+                }
+            } catch (Exception ignored) {
+            }
+            if (!direct) {
+                for (int attempt = 0; attempt < 2 && !reachable; attempt++) {
                     try {
-                        Thread.sleep(350);
-                    } catch (InterruptedException ie) {
-                        Thread.currentThread().interrupt();
-                        break;
+                        new ClashClient(p.controllerUrl, p.controllerSecret).configs();
+                        reachable = true;
+                    } catch (Exception ignored) {
+                        try {
+                            Thread.sleep(350);
+                        } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        }
                     }
                 }
+                if (reachable) {
+                    state = "可达";
+                } else if (controlOk) {
+                    state = "控制端可达  控制器未响应";
+                    color = Color.parseColor("#F2B84B");
+                }
             }
-            final boolean ok = reachable;
+            if (reachable) color = Color.parseColor("#35D07F");
+            final String finalState = state;
+            final int finalColor = color;
             main.post(() -> {
                 if (gen != generation) return;
-                String state = ok ? "可达" : "未响应 · 点进去重试";
-                int color = ok ? Color.parseColor("#35D07F") : Color.parseColor("#5B6B7D");
-                status.setText("●  " + state + " · 最近连接：" + lastSeen(p.lastConnected));
-                status.setTextColor(color);
+                status.setText("●  " + finalState + "\n最近连接  " + lastSeen(p.lastConnected));
+                status.setTextColor(finalColor);
+                probeDone();
             });
         });
     }
@@ -216,6 +323,7 @@ public class ProfilesActivity extends Activity {
     @Override
     protected void onDestroy() {
         executor.shutdownNow();
+        if (skeleton != null) skeleton.stop();
         super.onDestroy();
     }
 }

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.8 — three-line notification
+
+- Notification body is exactly three lines: down/up speed, IP, DNS.
+- Collapsed form shows the speed line; expand for all three.
+
 ## 1.2.7 — skeleton only for first load
 
 - Skeleton is opaque and only used before the first device-list load.

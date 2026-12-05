@@ -147,6 +147,7 @@ case "$action" in
     if [ -f /tmp/oc-direct/operation_mode ]; then
       uci set openclash.config.operation_mode="$(cat /tmp/oc-direct/operation_mode)"
     fi
+    uci set openclash.config.enable=1
     uci commit openclash
     rm -f /tmp/oc-direct.active
     direct_dns_off

@@ -224,12 +224,16 @@ public class LinkService extends Service {
         String speedLine = downRate >= 0
                 ? "下行 " + formatRate(downRate) + "   上行 " + formatRate(upRate)
                 : "下行 --   上行 --";
-        String ipLine = status != null
+        String ipLine = direct
+                ? "IP  直连（未代理）"
+                : (status != null
                 ? "IP  " + (ip.isEmpty() ? "—" : ip + (loc.isEmpty() ? "" : "  " + loc))
-                : "IP  —";
-        String dnsLine = status != null
+                : "IP  —");
+        String dnsLine = direct
+                ? "DNS  直连（未代理）"
+                : (status != null
                 ? "DNS  " + (dns.isEmpty() ? "—" : dns)
-                : "DNS  —";
+                : "DNS  —");
         lastTitle = title;
         lastSpeedLine = speedLine;
         lastIpLine = ipLine;

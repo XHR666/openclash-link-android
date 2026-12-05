@@ -229,12 +229,18 @@
                     android:textColor="#5B6B7D"
                     android:textSize="12sp" />
 
-                <Spinner
+                <TextView
                     android:id="@+id/enModeSpinner"
                     android:layout_width="match_parent"
                     android:layout_height="46dp"
                     android:background="@drawable/bg_input"
-                    android:popupBackground="@drawable/bg_input" />
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:paddingLeft="12dp"
+                    android:paddingRight="12dp"
+                    android:textColor="#E8EEF6"
+                    android:textSize="14sp" />
 
                 <TextView
                     android:layout_width="match_parent"
@@ -243,12 +249,18 @@
                     android:textColor="#5B6B7D"
                     android:textSize="12sp" />
 
-                <Spinner
+                <TextView
                     android:id="@+id/chinaSpinner"
                     android:layout_width="match_parent"
                     android:layout_height="46dp"
                     android:background="@drawable/bg_input"
-                    android:popupBackground="@drawable/bg_input" />
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:paddingLeft="12dp"
+                    android:paddingRight="12dp"
+                    android:textColor="#E8EEF6"
+                    android:textSize="14sp" />
 
                 <CheckBox
                     android:id="@+id/snifferCheck"
@@ -265,12 +277,18 @@
                     android:textColor="#5B6B7D"
                     android:textSize="12sp" />
 
-                <Spinner
+                <TextView
                     android:id="@+id/dnsSpinner"
                     android:layout_width="match_parent"
                     android:layout_height="46dp"
                     android:background="@drawable/bg_input"
-                    android:popupBackground="@drawable/bg_input" />
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:paddingLeft="12dp"
+                    android:paddingRight="12dp"
+                    android:textColor="#E8EEF6"
+                    android:textSize="14sp" />
 
                 <CheckBox
                     android:id="@+id/streamCheck"

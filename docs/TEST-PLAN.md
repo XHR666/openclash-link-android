@@ -30,11 +30,14 @@ nftables.
 ## Manual tests (NOT RUN, require user confirmation)
 
 1. Install the signed APK on the Android 16 phone; launch must show the
-   paired-device list, not the control screen.
+   paired-device list with skeleton placeholders, not the control screen.
 2. Add a device: all fields required; an unreachable controller or LeakGuard
    endpoint must be rejected with an error and must not create a card.
 3. Verify status-bar / camera-cutout / navigation-bar insets on the phone:
    no title or button is covered.
+3b. Pull to refresh both screens; verify the skeleton disappears only after
+   probes/status complete and no empty control values are shown.
+3c. Verify the three-dot menu is a dark custom sheet, not a native popup.
 4. Open the saved card; enter controller URL/secret and the LeakGuard token;
    connect.
 5. Launch scan: every unique selectable node must receive a latency; the

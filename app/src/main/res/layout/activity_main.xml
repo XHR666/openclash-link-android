@@ -5,12 +5,17 @@
     android:layout_height="match_parent"
     android:background="@drawable/bg_app">
 
-    <ScrollView
-        android:id="@+id/controlScroll"
+    <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+        android:id="@+id/controlRefresh"
         android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:clipToPadding="false"
-        android:fillViewport="true">
+        android:layout_height="match_parent">
+
+        <ScrollView
+            android:id="@+id/controlScroll"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:clipToPadding="false"
+            android:fillViewport="true">
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -62,7 +67,7 @@
                         android:singleLine="true"
                         android:text="—"
                         android:textColor="#5B6B7D"
-                        android:textSize="11sp" />
+                        android:textSize="12sp" />
                 </LinearLayout>
             </LinearLayout>
 
@@ -82,7 +87,7 @@
                 android:layout_marginTop="3dp"
                 android:text=""
                 android:textColor="#5B6B7D"
-                android:textSize="11sp" />
+                android:textSize="12sp" />
 
             <LinearLayout
                 android:id="@+id/directCard"
@@ -107,7 +112,7 @@
                     android:layout_height="wrap_content"
                     android:text="打开后强制 proxy_mode=direct；用于配置路由器。关闭后恢复之前的模式。"
                     android:textColor="#5B6B7D"
-                    android:textSize="11sp"
+                    android:textSize="12sp"
                     android:lineSpacingExtra="2dp" />
             </LinearLayout>
 
@@ -126,7 +131,7 @@
                     android:layout_height="wrap_content"
                     android:text="代理模式"
                     android:textColor="#93A1B3"
-                    android:textSize="11sp" />
+                    android:textSize="12sp" />
 
                 <LinearLayout
                     android:layout_width="match_parent"
@@ -214,7 +219,7 @@
                     android:layout_height="wrap_content"
                     android:text="运行设置"
                     android:textColor="#93A1B3"
-                    android:textSize="11sp" />
+                    android:textSize="12sp" />
 
                 <TextView
                     android:layout_width="match_parent"
@@ -222,24 +227,28 @@
                     android:layout_marginTop="8dp"
                     android:text="运行模式"
                     android:textColor="#5B6B7D"
-                    android:textSize="11sp" />
+                    android:textSize="12sp" />
 
                 <Spinner
                     android:id="@+id/enModeSpinner"
                     android:layout_width="match_parent"
-                    android:layout_height="46dp" />
+                    android:layout_height="46dp"
+                    android:background="@drawable/bg_input"
+                    android:popupBackground="@drawable/bg_input" />
 
                 <TextView
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:text="区域绕过"
                     android:textColor="#5B6B7D"
-                    android:textSize="11sp" />
+                    android:textSize="12sp" />
 
                 <Spinner
                     android:id="@+id/chinaSpinner"
                     android:layout_width="match_parent"
-                    android:layout_height="46dp" />
+                    android:layout_height="46dp"
+                    android:background="@drawable/bg_input"
+                    android:popupBackground="@drawable/bg_input" />
 
                 <CheckBox
                     android:id="@+id/snifferCheck"
@@ -254,12 +263,14 @@
                     android:layout_marginTop="4dp"
                     android:text="DNS 代理"
                     android:textColor="#5B6B7D"
-                    android:textSize="11sp" />
+                    android:textSize="12sp" />
 
                 <Spinner
                     android:id="@+id/dnsSpinner"
                     android:layout_width="match_parent"
-                    android:layout_height="46dp" />
+                    android:layout_height="46dp"
+                    android:background="@drawable/bg_input"
+                    android:popupBackground="@drawable/bg_input" />
 
                 <CheckBox
                     android:id="@+id/streamCheck"
@@ -276,7 +287,7 @@
                 android:layout_marginTop="16dp"
                 android:text="代理组"
                 android:textColor="#93A1B3"
-                android:textSize="11sp"
+                android:textSize="12sp"
                 android:visibility="gone" />
 
             <LinearLayout
@@ -301,7 +312,7 @@
                     android:layout_height="wrap_content"
                     android:text="LeakGuard"
                     android:textColor="#93A1B3"
-                    android:textSize="11sp" />
+                    android:textSize="12sp" />
 
                 <TextView
                     android:id="@+id/leakStatus"
@@ -318,7 +329,7 @@
                     android:layout_height="wrap_content"
                     android:text="IP: —"
                     android:textColor="#93A1B3"
-                    android:textSize="11sp" />
+                    android:textSize="12sp" />
 
                 <TextView
                     android:id="@+id/dnsText"
@@ -326,7 +337,7 @@
                     android:layout_height="wrap_content"
                     android:text="DNS: —"
                     android:textColor="#93A1B3"
-                    android:textSize="11sp" />
+                    android:textSize="12sp" />
 
                 <LinearLayout
                     android:layout_width="match_parent"
@@ -377,5 +388,12 @@
                     android:textColor="#E8EEF6" />
             </LinearLayout>
         </LinearLayout>
-    </ScrollView>
+        </ScrollView>
+    </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
+
+    <io.github.xhr666.openclashlink.SkeletonView
+        android:id="@+id/controlSkeleton"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="visible" />
 </FrameLayout>

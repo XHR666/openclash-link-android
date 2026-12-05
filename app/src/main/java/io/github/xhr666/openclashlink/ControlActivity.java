@@ -24,6 +24,8 @@ import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -47,6 +49,8 @@ public class ControlActivity extends Activity {
     private boolean suppressSettings = false;
     private boolean settingsReady = false;
     private boolean scanStarted = false;
+    private SwipeRefreshLayout refreshLayout;
+    private SkeletonView skeleton;
 
     private TextView statusText;
     private TextView latencyText;
@@ -74,6 +78,11 @@ public class ControlActivity extends Activity {
         setContentView(R.layout.activity_main);
         Ui.applyInsets(this, findViewById(R.id.controlScroll));
         prefs = getSharedPreferences("openclash_link", MODE_PRIVATE);
+        refreshLayout = findViewById(R.id.controlRefresh);
+        skeleton = findViewById(R.id.controlSkeleton);
+        refreshLayout.setColorSchemeColors(Color.parseColor("#4F8CFF"));
+        refreshLayout.setProgressBackgroundColorSchemeColor(Color.parseColor("#141A22"));
+        refreshLayout.setOnRefreshListener(this::connect);
 
         String id = getIntent().getStringExtra("profile_id");
         profile = ProfileStore.find(this, id);
@@ -130,10 +139,7 @@ public class ControlActivity extends Activity {
     }
 
     private void setSpinner(Spinner spinner, int arrayRes) {
-        ArrayAdapter<CharSequence> adapter = ArrayAdapter.createFromResource(
-                this, arrayRes, android.R.layout.simple_spinner_item);
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        spinner.setAdapter(adapter);
+        spinner.setAdapter(new DarkSpinnerAdapter(this, arrayRes));
     }
 
     private void bindActions() {
@@ -208,6 +214,9 @@ public class ControlActivity extends Activity {
         directSwitch.setEnabled(false);
         setBusy(true, "正在获取状态…");
         setContentVisible(false);
+        skeleton.setVisibility(View.VISIBLE);
+        skeleton.start();
+        refreshLayout.setRefreshing(true);
 
         executor.execute(() -> {
             JSONObject status = null;
@@ -224,8 +233,9 @@ public class ControlActivity extends Activity {
             if (direct) {
                 main.post(() -> {
                     applyStatusToUi(initialStatus);
-                    setBusy(false, "直连模式 · 未使用代理");
+                    setBusy(false, "直连模式  未使用代理");
                     showDirectOnly();
+                    finishLoading();
                 });
                 return;
             }
@@ -235,9 +245,10 @@ public class ControlActivity extends Activity {
                 JSONObject proxies = clash.proxies();
                 String mode = configs.optString("mode", "rule");
                 main.post(() -> {
-                    setBusy(false, "已连接 · 模式 " + mode);
+                    setBusy(false, "已连接  模式 " + mode);
                     highlightMode(mode);
                     showModeGroups();
+                    finishLoading();
                     renderGroups(proxies);
                     if (!scanStarted) {
                         scanStarted = true;
@@ -245,7 +256,7 @@ public class ControlActivity extends Activity {
                     }
                     if (initialStatus != null) applyStatusToUi(initialStatus);
                     else {
-                        statusText.setText("已连接控制器 · LeakGuard 状态不可用");
+                        statusText.setText("已连接控制器  LeakGuard 状态不可用");
                     }
                 });
                 main.post(() -> ProfileStore.touch(this, profile));
@@ -253,9 +264,18 @@ public class ControlActivity extends Activity {
                 main.post(() -> {
                     setBusy(false, "连接失败：" + e.getMessage());
                     setContentVisible(false);
+                    finishLoading();
                 });
             }
         });
+    }
+
+    private void finishLoading() {
+        refreshLayout.setRefreshing(false);
+        if (skeleton != null) {
+            skeleton.stop();
+            skeleton.setVisibility(View.GONE);
+        }
     }
 
     private void showModeGroups() {
@@ -582,7 +602,7 @@ public class ControlActivity extends Activity {
 
         if (direct) {
             showDirectOnly();
-            statusText.setText("直连模式 · 未使用代理");
+            statusText.setText("直连模式  未使用代理");
             directSwitch.setEnabled(true);
             return;
         }
@@ -613,7 +633,7 @@ public class ControlActivity extends Activity {
         if (!proxyMode.isEmpty()) highlightMode(proxyMode);
         String state = s.optString("leak_state", "未配置");
         boolean dryRun = s.optBoolean("dry_run", false);
-        leakStatus.setText("状态：" + state + (dryRun ? " · DRY-RUN" : ""));
+        leakStatus.setText("状态：" + state + (dryRun ? "  DRY-RUN" : ""));
         if ("OK".equalsIgnoreCase(state) || "ALLOWED".equalsIgnoreCase(state)) {
             leakStatus.setTextColor(Color.parseColor("#35D07F"));
         } else if ("LEAK".equalsIgnoreCase(state) || "SUSPECT".equalsIgnoreCase(state)) {
@@ -723,6 +743,7 @@ public class ControlActivity extends Activity {
     @Override
     protected void onDestroy() {
         executor.shutdownNow();
+        if (skeleton != null) skeleton.stop();
         super.onDestroy();
     }
 }

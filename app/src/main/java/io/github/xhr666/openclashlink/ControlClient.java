@@ -101,6 +101,10 @@ public class ControlClient {
         return request(url.toString(), "acl_set");
     }
 
+    public JSONObject useConfig(String name) throws Exception {
+        return get("config_use", "name", name);
+    }
+
     public JSONObject configList() throws Exception {
         return get("config_list");
     }

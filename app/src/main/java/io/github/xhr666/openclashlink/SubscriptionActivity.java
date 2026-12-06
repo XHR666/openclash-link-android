@@ -124,10 +124,67 @@ public class SubscriptionActivity extends Activity {
             row.setTextSize(13);
             row.setTextColor(isActive ? ThemeManager.accent(this) : ThemeManager.text(this));
             row.setPadding(0, Ui.dp(this, 7), 0, Ui.dp(this, 7));
-            row.setText(name + (isActive ? "   当前使用" : "")
+            row.setText(name + (isActive ? "   当前使用" : "   点击切换")
                     + "   " + c.optString("mtime", ""));
+            if (!isActive) row.setOnClickListener(v -> confirmUse(name));
             configsContainer.addView(row);
         }
+    }
+
+    private void confirmUse(String name) {
+        Dialog dialog = new Dialog(this);
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setBackground(Ui.card(this));
+        panel.setPadding(Ui.dp(this, 18), Ui.dp(this, 16), Ui.dp(this, 18), Ui.dp(this, 10));
+        TextView title = new TextView(this);
+        title.setText("切换当前配置？");
+        title.setTextSize(18);
+        title.setTextColor(ThemeManager.text(this));
+        title.setTypeface(null, android.graphics.Typeface.BOLD);
+        panel.addView(title);
+        TextView body = new TextView(this);
+        body.setText("将切换到 " + name + ".yaml；OpenClash 若正在运行会重启内核。");
+        body.setTextSize(13);
+        body.setTextColor(ThemeManager.muted(this));
+        body.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 10));
+        panel.addView(body);
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.setGravity(Gravity.END);
+        buttons.addView(action("取消", v -> dialog.dismiss(), ThemeManager.muted(this)));
+        buttons.addView(action("切换", v -> {
+            dialog.dismiss();
+            useConfig(name);
+        }, ThemeManager.accent(this)));
+        panel.addView(buttons);
+        dialog.setContentView(panel);
+        ThemeManager.applyViewTheme(this, panel);
+        Window window = dialog.getWindow();
+        if (window != null) {
+            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            window.setGravity(Gravity.BOTTOM);
+            WindowManager.LayoutParams lp = window.getAttributes();
+            lp.dimAmount = 0.6f;
+            window.setAttributes(lp);
+            window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+        }
+        dialog.show();
+    }
+
+    private void useConfig(String name) {
+        configsStatus.setText("正在切换 " + name + "…");
+        executor.execute(() -> {
+            try {
+                new ControlClient(profile.controlUrl, profile.controlToken).useConfig(name);
+                runOnUiThread(() -> {
+                    NoticeBar.show(SubscriptionActivity.this, "已切换配置：" + name);
+                    loadConfigs();
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> configsStatus.setText("切换失败：" + friendly(e)));
+            }
+        });
     }
 
     private void fetch() {

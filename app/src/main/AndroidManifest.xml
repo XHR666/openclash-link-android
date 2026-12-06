@@ -36,6 +36,9 @@
             android:name=".SubscriptionActivity"
             android:exported="false" />
 
+        <activity android:name=".AclActivity" android:exported="false" />
+        <activity android:name=".GuardActivity" android:exported="false" />
+
         <activity
             android:name=".SettingsActivity"
             android:exported="false" />

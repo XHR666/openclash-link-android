@@ -14,6 +14,10 @@ LEAK_SINCE_FILE="$STATE_DIR/leak_since"
 ALLOWED_UNTIL_FILE="$STATE_DIR/allowed_until"
 BLOCKED_FILE="$STATE_DIR/blocked"
 LOG_FILE="$STATE_DIR/leakguard.log"
+LIST_DIR=${LEAKGUARD_LIST_DIR:-/etc/leakguard}
+ALLOW_FILE="$LIST_DIR/allow_ips"
+BLOCK_FILE="$LIST_DIR/block_ips"
+mkdir -p "$LIST_DIR"
 
 WAN_IF=${WAN_IF:-eth1}
 LAN_IF=${LAN_IF:-br-lan}
@@ -35,19 +39,44 @@ read_int_file() {
 }
 write_int_file() { echo "$1" > "$2"; }
 
+list_ips() {
+  [ -f "$1" ] && awk 'NF && $0 !~ /^#/ && $0 ~ /^[0-9A-Fa-f:.]+$/ { print $0 }' "$1" | head -200
+}
+
 remove_block() {
   if [ "$DRY_RUN" = "1" ]; then log "dry-run: remove_block"; return; fi
   nft delete table inet leakguard 2>/dev/null || true
 }
 
-apply_block() {
-  if [ "$DRY_RUN" = "1" ]; then log "dry-run: apply_block ($LAN_IF -> $WAN_IF)"; return; fi
+apply_guard() {
+  global=$1
+  allow=$(list_ips "$ALLOW_FILE")
+  deny=$(list_ips "$BLOCK_FILE")
+  if [ "$DRY_RUN" = "1" ]; then log "dry-run: apply_guard global=$global allow=$(printf '%s' "$allow" | wc -l) block=$(printf '%s' "$deny" | wc -l)"; return; fi
   nft delete table inet leakguard 2>/dev/null || true
+  if [ -z "$allow" ] && [ -z "$deny" ] && [ "$global" != "1" ]; then return; fi
   nft add table inet leakguard 2>/dev/null || true
   nft 'add chain inet leakguard forward { type filter hook forward priority -10; policy accept; }' 2>/dev/null || true
-  nft add rule inet leakguard forward iifname "$LAN_IF" oifname "$WAN_IF" drop 2>/dev/null || true
-  log "nft block applied: $LAN_IF -> $WAN_IF"
+  if [ -n "$deny" ]; then
+    nft 'add set inet leakguard block_ips { type ipv4_addr; flags interval; auto-merge; }' 2>/dev/null || true
+    for x in $deny; do nft add element inet leakguard block_ips { "$x" } 2>/dev/null || true; done
+    nft add rule inet leakguard forward iifname "$LAN_IF" oifname "$WAN_IF" ip saddr @block_ips drop 2>/dev/null || true
+  fi
+  if [ -n "$allow" ]; then
+    nft 'add set inet leakguard allow_ips { type ipv4_addr; flags interval; auto-merge; }' 2>/dev/null || true
+    for x in $allow; do nft add element inet leakguard allow_ips { "$x" } 2>/dev/null || true; done
+    nft add rule inet leakguard forward iifname "$LAN_IF" oifname "$WAN_IF" ip saddr @allow_ips accept 2>/dev/null || true
+  fi
+  if [ "$global" = "1" ]; then
+    nft add rule inet leakguard forward iifname "$LAN_IF" oifname "$WAN_IF" drop 2>/dev/null || true
+    log "nft global block applied: $LAN_IF -> $WAN_IF"
+  else
+    log "nft device rules applied: allow=$(printf '%s' "$allow" | wc -w) block=$(printf '%s' "$deny" | wc -w)"
+  fi
 }
+
+apply_block() { apply_guard 1; }
+apply_device_rules() { apply_guard 0; }
 
 speed_json() {
   local rx tx last_rx last_tx last_ts ts drx dtx secs
@@ -87,6 +116,7 @@ do_check() {
 
   if [ -f /tmp/oc-direct.active ] || [ "$PROXY_MODE" = "direct" ]; then
     remove_block
+    apply_device_rules
     write_int_file 0 "$BLOCKED_FILE"
     write_int_file 0 "$COUNT_FILE"
     write_int_file 0 "$MATCH_FILE"
@@ -162,6 +192,7 @@ do_check() {
     state="ALLOWED"
     blocked=0
     remove_block
+    apply_device_rules
     write_int_file 0 "$BLOCKED_FILE"
   elif [ "$blocked" = "1" ]; then
     state="BLOCKED"
@@ -185,6 +216,7 @@ do_check() {
     fi
   fi
 
+  if [ "$blocked" != "1" ]; then apply_device_rules; fi
   write_status "$state" "$([ "$blocked" = "1" ] && echo true || echo false)" \
     "$([ "$recoverable" = "1" ] && echo true || echo false)" \
     "$ip" "$loc" "$dns_ip" "$dns_geo" "$([ "$mismatch" = "1" ] && echo true || echo false)"
@@ -203,8 +235,13 @@ case "$1" in
     write_int_file 0 "$COUNT_FILE"
     write_int_file 0 "$MATCH_FILE"
     remove_block
+    apply_device_rules
     log "allow until $(cat "$ALLOWED_UNTIL_FILE")"
     echo '{"ok":true,"action":"allow"}'
+    ;;
+  apply)
+    apply_device_rules
+    echo '{"ok":true,"action":"apply"}'
     ;;
   block)
     write_int_file 0 "$ALLOWED_UNTIL_FILE"
@@ -216,7 +253,7 @@ case "$1" in
     ;;
   direct)
     case "$2" in
-      1) touch /tmp/oc-direct.active; rm -f "$BLOCKED_FILE" "$COUNT_FILE" "$MATCH_FILE"; remove_block; log "direct mode on";;
+      1) touch /tmp/oc-direct.active; rm -f "$BLOCKED_FILE" "$COUNT_FILE" "$MATCH_FILE"; remove_block; apply_device_rules; log "direct mode on";;
       0) rm -f /tmp/oc-direct.active; log "direct mode off";;
       *) echo "usage: $0 direct {0|1}" >&2; exit 1;;
     esac

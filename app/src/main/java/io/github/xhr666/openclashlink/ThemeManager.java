@@ -185,7 +185,11 @@ public final class ThemeManager {
                 || id == R.id.directDiagButton || id == R.id.addSubscriptionButton;
     }
 
-    private static int mapColor(int c) {
+    public static int tone(Context c, int color) {
+        return isDark(c) ? color : mapColor(color);
+    }
+
+    public static int mapColor(int c) {
         if (c == Color.parseColor("#E8EEF6")) return Color.parseColor("#16202B");
         if (c == Color.parseColor("#93A1B3")) return Color.parseColor("#5F6F80");
         if (c == Color.parseColor("#5B6B7D")) return Color.parseColor("#8996A5");

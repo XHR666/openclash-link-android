@@ -814,7 +814,7 @@ public class ControlActivity extends Activity {
         TextView header = new TextView(this);
         header.setText(groupName + "\n当前 " + (NodeScanner.isRealNode(now) ? now : "未选择")
                 + "   选择  ›");
-        header.setTextColor(Color.parseColor("#E8EEF6"));
+        header.setTextColor(ThemeManager.text(this));
         header.setTextSize(14);
         header.setPadding(dp(2), dp(2), dp(2), dp(2));
         header.setOnClickListener(v -> showGroupSheet(groupName, all, now));
@@ -823,10 +823,10 @@ public class ControlActivity extends Activity {
     }
 
     private int latencyColor(Integer d) {
-        if (d == null || d <= 0) return Color.parseColor("#C62828");
-        if (d < 200) return Color.parseColor("#35D07F");
-        if (d < 500) return Color.parseColor("#F2B84B");
-        return Color.parseColor("#FF5D5D");
+        if (d == null || d <= 0) return ThemeManager.tone(this, Color.parseColor("#C62828"));
+        if (d < 200) return ThemeManager.tone(this, Color.parseColor("#35D07F"));
+        if (d < 500) return ThemeManager.tone(this, Color.parseColor("#F2B84B"));
+        return ThemeManager.tone(this, Color.parseColor("#FF5D5D"));
     }
 
     private void showGroupSheet(String groupName, JSONArray all, String now) {
@@ -1226,13 +1226,13 @@ public class ControlActivity extends Activity {
                 && !countryCode(s.optString("egress_loc", "")).equals(countryCode(s.optString("dns_geo", ""))));
         if ("BLOCKED".equalsIgnoreCase(state)) {
             chip.setText("已断开");
-            chip.setTextColor(Color.parseColor("#C62828"));
+            chip.setTextColor(ThemeManager.tone(this, Color.parseColor("#C62828")));
         } else if (chipMismatch) {
             chip.setText("不一致");
-            chip.setTextColor(Color.parseColor("#A15C00"));
+            chip.setTextColor(ThemeManager.tone(this, Color.parseColor("#A15C00")));
         } else if ("OK".equalsIgnoreCase(state) || "ALLOWED".equalsIgnoreCase(state)) {
             chip.setText("正常");
-            chip.setTextColor(Color.parseColor("#0B8457"));
+            chip.setTextColor(ThemeManager.tone(this, Color.parseColor("#0B8457")));
         } else {
             chip.setText("检测中");
             chip.setTextColor(ThemeManager.muted(this));
@@ -1259,16 +1259,16 @@ public class ControlActivity extends Activity {
         findViewById(R.id.allowButton).setVisibility(showLeakActions ? View.VISIBLE : View.GONE);
         findViewById(R.id.blockButton).setVisibility(showLeakActions ? View.VISIBLE : View.GONE);
         if (mismatch) {
-            leakStatus.setTextColor(Color.parseColor("#F2B84B"));
+            leakStatus.setTextColor(ThemeManager.tone(this, Color.parseColor("#F2B84B")));
         } else if ("OK".equalsIgnoreCase(state) || "ALLOWED".equalsIgnoreCase(state)) {
-            leakStatus.setTextColor(Color.parseColor("#35D07F"));
+            leakStatus.setTextColor(ThemeManager.tone(this, Color.parseColor("#35D07F")));
         } else if ("LEAK".equalsIgnoreCase(state) || "MISMATCH".equalsIgnoreCase(state)
                 || "SUSPECT".equalsIgnoreCase(state)) {
-            leakStatus.setTextColor(Color.parseColor("#F2B84B"));
+            leakStatus.setTextColor(ThemeManager.tone(this, Color.parseColor("#F2B84B")));
         } else if ("BLOCKED".equalsIgnoreCase(state)) {
-            leakStatus.setTextColor(Color.parseColor("#FF5D5D"));
+            leakStatus.setTextColor(ThemeManager.tone(this, Color.parseColor("#FF5D5D")));
         } else {
-            leakStatus.setTextColor(Color.parseColor("#E8EEF6"));
+            leakStatus.setTextColor(ThemeManager.text(this));
         }
         lastIpDisplay = "IP: " + (ipValue.isEmpty() ? "—" : ipValue + "  " + locValue);
         lastDnsDisplay = "DNS: " + (dnsValue.isEmpty() ? "—" : dnsValue + (dnsIpValue.isEmpty() ? "" : "  " + dnsIpValue));
@@ -1318,11 +1318,11 @@ public class ControlActivity extends Activity {
             if (ips.isEmpty()) webRtcStatus.setText("WebRTC: 未获取候选");
             else if (!leak.isEmpty()) {
                 webRtcStatus.setText("WebRTC: 泄漏 " + leak);
-                webRtcStatus.setTextColor(Color.parseColor("#FF5D5D"));
+                webRtcStatus.setTextColor(ThemeManager.tone(this, Color.parseColor("#FF5D5D")));
                 NoticeBar.show(ControlActivity.this, "检测到 WebRTC 泄漏：" + leak);
             } else {
                 webRtcStatus.setText("WebRTC: 与出口一致");
-                webRtcStatus.setTextColor(Color.parseColor("#35D07F"));
+                webRtcStatus.setTextColor(ThemeManager.tone(this, Color.parseColor("#35D07F")));
             }
         });
         StunProbe.run(diagnosticsExecutor, (mapped, server, error) -> main.post(() -> {
@@ -1330,11 +1330,11 @@ public class ControlActivity extends Activity {
                 stunStatus.setText("STUN: 不可用");
             } else if (!ip.isEmpty() && !mapped.equals(ip)) {
                 stunStatus.setText("STUN: 泄漏 " + mapped);
-                stunStatus.setTextColor(Color.parseColor("#FF5D5D"));
+                stunStatus.setTextColor(ThemeManager.tone(this, Color.parseColor("#FF5D5D")));
                 NoticeBar.show(ControlActivity.this, "检测到 STUN 泄漏：" + mapped);
             } else {
                 stunStatus.setText("STUN: 与出口一致");
-                stunStatus.setTextColor(Color.parseColor("#35D07F"));
+                stunStatus.setTextColor(ThemeManager.tone(this, Color.parseColor("#35D07F")));
             }
         }));
         diagnosticsExecutor.execute(() -> {
@@ -1347,7 +1347,7 @@ public class ControlActivity extends Activity {
                 purityStatus.setText("IP 纯净度: " + sources.size() + " 个来源"
                         + (bad > 0 ? "  " + bad + " 个命中" : "  未命中") + "  点击查看");
                 purityStatus.setTextColor(bad > 0
-                        ? Color.parseColor("#F2B84B") : ThemeManager.muted(this));
+                        ? ThemeManager.tone(this, Color.parseColor("#F2B84B")) : ThemeManager.muted(this));
                 if (bad > 0) NoticeBar.show(ControlActivity.this, "IP 纯净度有 " + bad + " 个命中，点击查看");
             });
         });
@@ -1475,7 +1475,7 @@ public class ControlActivity extends Activity {
     private TextView emptyText(String text) {
         TextView tv = new TextView(this);
         tv.setText(text);
-        tv.setTextColor(Color.parseColor("#93A1B3"));
+        tv.setTextColor(ThemeManager.muted(this));
         tv.setPadding(dp(8), dp(12), dp(8), dp(12));
         return tv;
     }

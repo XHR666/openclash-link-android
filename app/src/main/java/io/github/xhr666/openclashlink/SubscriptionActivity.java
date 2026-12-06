@@ -151,6 +151,19 @@ public class SubscriptionActivity extends Activity {
                     ? (used.getText().toString() + "\n" + expire.getText().toString())
                     : ("大小 " + (c.optLong("size", 0) / 1024) + " KB · " + c.optString("mtime", "")));
             card.addView(meta);
+            LinearLayout actions = new LinearLayout(this);
+            actions.setGravity(android.view.Gravity.END);
+            TextView act = new TextView(this);
+            act.setText(isActive ? "更新" : "切换");
+            act.setTextSize(13);
+            act.setTextColor(ThemeManager.accent(this));
+            act.setPadding(Ui.dp(this, 10), Ui.dp(this, 5), Ui.dp(this, 4), Ui.dp(this, 2));
+            act.setOnClickListener(v -> {
+                if (isActive) fetch();
+                else confirmUse(name);
+            });
+            actions.addView(act);
+            card.addView(actions);
             if (!isActive) card.setOnClickListener(v -> confirmUse(name));
             configsContainer.addView(card, clp);
         }

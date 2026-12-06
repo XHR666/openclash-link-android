@@ -136,6 +136,10 @@ public class SettingsActivity extends Activity {
         styleTheme(findViewById(R.id.themeSystem), mode == ThemeManager.SYSTEM);
         styleTheme(findViewById(R.id.themeLight), mode == ThemeManager.LIGHT);
         styleTheme(findViewById(R.id.themeDark), mode == ThemeManager.DARK);
+        TextView themeStatus = findViewById(R.id.themeStatus);
+        themeStatus.setText("系统 " + (ThemeManager.systemIsDark() ? "暗色" : "亮色")
+                + " · App " + (ThemeManager.isDark(this) ? "暗色" : "亮色")
+                + " · 选择 " + ThemeManager.modeName(this));
     }
 
     private void styleTheme(TextView view, boolean selected) {

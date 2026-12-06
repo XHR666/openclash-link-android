@@ -68,6 +68,16 @@ public final class ThemeManager {
                 ? Color.parseColor("#0B1017") : Color.parseColor("#F4F6F9"));
     }
 
+    public static boolean systemIsDark() {
+        return (Resources.getSystem().getConfiguration().uiMode
+                & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+    }
+
+    public static String modeName(Context context) {
+        int m = getMode(context);
+        return m == LIGHT ? "亮色" : m == DARK ? "暗色" : "跟随系统";
+    }
+
     public static boolean isDark(Context context) {
         int mode = context.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
         return mode == Configuration.UI_MODE_NIGHT_YES;

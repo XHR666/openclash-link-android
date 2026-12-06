@@ -181,7 +181,8 @@ public final class ThemeManager {
     private static boolean isActionButton(int id) {
         return id == R.id.checkButton || id == R.id.allowButton || id == R.id.blockButton
                 || id == R.id.subscriptionButton || id == R.id.appSettingsButton
-                || id == R.id.subscriptionFetchButton || id == R.id.directExitButton;
+                || id == R.id.subscriptionFetchButton || id == R.id.directExitButton
+                || id == R.id.directDiagButton || id == R.id.addSubscriptionButton;
     }
 
     private static int mapColor(int c) {

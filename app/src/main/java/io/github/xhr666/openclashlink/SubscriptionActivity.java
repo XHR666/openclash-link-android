@@ -74,6 +74,14 @@ public class SubscriptionActivity extends Activity {
         progress = findViewById(R.id.subscriptionProgress);
         configsStatus = findViewById(R.id.subscriptionConfigsStatus);
         configsContainer = findViewById(R.id.subscriptionConfigsContainer);
+        findViewById(R.id.addSubscriptionButton).setOnClickListener(v -> {
+            urlInput.requestFocus();
+            urlInput.setSelection(urlInput.getText().length());
+            status.setText("填写订阅地址后点“读取并校验”");
+            android.view.inputmethod.InputMethodManager imm =
+                    (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+            if (imm != null) imm.showSoftInput(urlInput, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+        });
 
         urlInput.setText(profile.subscriptionUrl);
         nameInput.setText(profile.subscriptionName);
@@ -120,14 +128,31 @@ public class SubscriptionActivity extends Activity {
             if (c == null) continue;
             String name = c.optString("name", "config");
             boolean isActive = c.optBoolean("active", false);
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setBackground(Ui.card(this));
+            card.setPadding(Ui.dp(this, 14), Ui.dp(this, 12),
+                    Ui.dp(this, 14), Ui.dp(this, 12));
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
+            clp.bottomMargin = Ui.dp(this, 8);
             TextView row = new TextView(this);
-            row.setTextSize(13);
+            row.setTextSize(14);
+            row.setTypeface(null, android.graphics.Typeface.BOLD);
             row.setTextColor(isActive ? ThemeManager.accent(this) : ThemeManager.text(this));
-            row.setPadding(0, Ui.dp(this, 7), 0, Ui.dp(this, 7));
-            row.setText(name + (isActive ? "   当前使用" : "   点击切换")
-                    + "   " + c.optString("mtime", ""));
-            if (!isActive) row.setOnClickListener(v -> confirmUse(name));
-            configsContainer.addView(row);
+            row.setText(name + (isActive ? "   · 当前使用" : "   · 点击切换"));
+            card.addView(row);
+            TextView meta = new TextView(this);
+            meta.setTextSize(12);
+            meta.setTextColor(ThemeManager.muted(this));
+            meta.setPadding(0, Ui.dp(this, 4), 0, 0);
+            meta.setText(isActive
+                    ? (used.getText().toString() + "\n" + expire.getText().toString())
+                    : ("大小 " + (c.optLong("size", 0) / 1024) + " KB · " + c.optString("mtime", "")));
+            card.addView(meta);
+            if (!isActive) card.setOnClickListener(v -> confirmUse(name));
+            configsContainer.addView(card, clp);
         }
     }
 

@@ -57,12 +57,17 @@ leak_status_json() {
 direct_dns_on() {
     mkdir -p "$DIRECT_DIR"
     [ -f "$DIRECT_DIR/adguardhome.yaml.bak" ] || cp "$ADGUARD_YAML" "$DIRECT_DIR/adguardhome.yaml.bak"
-    awk '
+    # Use the WAN/DHCP resolvers, not a public CN resolver: some public CN
+    # resolvers return poisoned/incorrect whoer.net addresses. The E233/WAN
+    # path resolves whoer correctly.
+    wan_dns=$(awk '$1 == "nameserver" && $2 !~ /^127\./ && $2 !~ /^::1$/ && $2 !~ /^f[de]/ {print $2}' /tmp/resolv.conf.d/resolv.conf.auto 2>/dev/null | head -4)
+    [ -n "$wan_dns" ] || wan_dns="192.168.1.1"
+    awk -v dns="$wan_dns" '
       BEGIN { up=0 }
       /^  upstream_dns:/ {
         print
-        print "    - 223.5.5.5"
-        print "    - 119.29.29.29"
+        n=split(dns,a," ")
+        for(i=1;i<=n;i++) print "    - " a[i]
         up=1
         next
       }

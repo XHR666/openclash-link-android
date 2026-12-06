@@ -124,11 +124,16 @@
                 android:textSize="13sp" />
         </LinearLayout>
 
-        <ViewFlipper
-            android:id="@+id/pageFlipper"
+        <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+            android:id="@+id/controlRefresh"
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1">
+
+            <ViewFlipper
+                android:id="@+id/pageFlipper"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent">
 
             <!-- PAGE 1: OVERVIEW -->
             <ScrollView
@@ -801,6 +806,7 @@
                     </LinearLayout>
                 </LinearLayout>
             </ScrollView>
-        </ViewFlipper>
+            </ViewFlipper>
+        </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
     </LinearLayout>
 </FrameLayout>

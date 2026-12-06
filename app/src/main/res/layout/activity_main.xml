@@ -190,7 +190,7 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="4dp"
-                            android:text="OpenClash 已停止；直连不代理海外站点。whoer 等海外目标超时或 QUIC 报错属于网络侧阻断，不是 App 的协议 bug；百度等国内站点可正常访问。"
+                            android:text="OpenClash 已停止；直连不经过代理。whoer/百度是否可达取决于 WAN/E233 网络，可点下方“直连网络诊断”查看实际结果。"
                             android:textColor="#93A1B3"
                             android:textSize="12sp" />
 

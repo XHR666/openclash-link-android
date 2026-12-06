@@ -109,6 +109,11 @@ public class ControlActivity extends Activity {
     private Dialog runModeDialog;
 
     @Override
+    protected void attachBaseContext(Context base) {
+        super.attachBaseContext(ThemeManager.wrap(base));
+    }
+
+    @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
@@ -720,7 +725,7 @@ public class ControlActivity extends Activity {
         findViewById(R.id.directNotice).setVisibility(View.VISIBLE);
         TextView chip = findViewById(R.id.statusChip);
         chip.setText("直连");
-        chip.setTextColor(ThemeManager.muted(this));
+        chip.setTextColor(ThemeManager.text(this));
         groupsContainer.removeAllViews();
     }
 

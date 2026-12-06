@@ -32,6 +32,7 @@ public final class Ui {
             window.setAttributes(lp);
         }
 
+        int baseBottom = root.getPaddingBottom();
         if (Build.VERSION.SDK_INT >= 30) {
             window.setDecorFitsSystemWindows(false);
             WindowInsetsController controller = window.getInsetsController();
@@ -46,7 +47,7 @@ public final class Ui {
                                 | WindowInsets.Type.displayCutout()
                                 | WindowInsets.Type.ime());
                 view.setPadding(view.getPaddingLeft(), bars.top,
-                        view.getPaddingRight(), bars.bottom);
+                        view.getPaddingRight(), bars.bottom + baseBottom);
                 return insets;
             });
         } else {
@@ -56,7 +57,7 @@ public final class Ui {
                             | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
             root.setOnApplyWindowInsetsListener((view, insets) -> {
                 view.setPadding(view.getPaddingLeft(), insets.getSystemWindowInsetTop(),
-                        view.getPaddingRight(), insets.getSystemWindowInsetBottom());
+                        view.getPaddingRight(), insets.getSystemWindowInsetBottom() + baseBottom);
                 return insets;
             });
         }

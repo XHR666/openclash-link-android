@@ -215,8 +215,15 @@ public class LinkService extends Service {
                 text = "IP " + ip + " (" + loc + ")  DNS " + dns;
             }
         } else if (clash.isConfigured()) {
-            title = "OpenClash Link  控制器已连接";
-            text = "LeakGuard 控制端不可用";
+            ip = lastGoodIp;
+            loc = lastGoodLoc;
+            dns = lastGoodDns;
+            title = (ip.isEmpty() && dns.isEmpty())
+                    ? "OpenClash Link  控制器已连接"
+                    : "OpenClash Link  显示上次结果";
+            text = (ip.isEmpty() && dns.isEmpty())
+                    ? "LeakGuard 控制端不可用"
+                    : "LeakGuard 暂不可用，保留上次 IP/DNS";
         }
 
         if (downRate >= 0) {
@@ -247,14 +254,10 @@ public class LinkService extends Service {
                 : "下行 --   上行 --";
         String ipLine = direct
                 ? "IP  直连（未代理）"
-                : (status != null
-                ? "IP  " + (ip.isEmpty() ? "—" : ip + (loc.isEmpty() ? "" : "  " + loc))
-                : "IP  —");
+                : "IP  " + (ip.isEmpty() ? "—" : ip + (loc.isEmpty() ? "" : "  " + loc));
         String dnsLine = direct
                 ? "DNS  直连（未代理）"
-                : (status != null
-                ? "DNS  " + (dns.isEmpty() ? "—" : dns)
-                : "DNS  —");
+                : "DNS  " + (dns.isEmpty() ? "—" : dns);
         lastTitle = title;
         lastSpeedLine = speedLine;
         lastIpLine = ipLine;

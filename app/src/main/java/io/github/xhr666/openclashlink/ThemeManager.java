@@ -1,10 +1,10 @@
 package io.github.xhr666.openclashlink;
 
 import android.app.Activity;
-import android.app.UiModeManager;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
+import android.content.res.Resources;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
@@ -30,13 +30,21 @@ public final class ThemeManager {
     }
 
     public static void apply(Context context) {
-        if (Build.VERSION.SDK_INT < 31) return;
-        UiModeManager manager = context.getSystemService(UiModeManager.class);
-        if (manager == null) return;
-        int mode = getMode(context);
-        if (mode == LIGHT) manager.setApplicationNightMode(UiModeManager.MODE_NIGHT_NO);
-        else if (mode == DARK) manager.setApplicationNightMode(UiModeManager.MODE_NIGHT_YES);
-        else manager.setApplicationNightMode(UiModeManager.MODE_NIGHT_AUTO);
+        // Theme is applied deterministically in attachBaseContext. Do not use
+        // UiModeManager here: several ColorOS builds invert or delay it.
+    }
+
+    public static Context wrap(Context base) {
+        int stored = getMode(base);
+        boolean dark;
+        if (stored == LIGHT) dark = false;
+        else if (stored == DARK) dark = true;
+        else dark = (Resources.getSystem().getConfiguration().uiMode
+                & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        Configuration c = new Configuration(base.getResources().getConfiguration());
+        c.uiMode = (c.uiMode & ~Configuration.UI_MODE_NIGHT_MASK)
+                | (dark ? Configuration.UI_MODE_NIGHT_YES : Configuration.UI_MODE_NIGHT_NO);
+        return base.createConfigurationContext(c);
     }
 
     public static void setMode(Activity activity, int mode) {
@@ -44,6 +52,20 @@ public final class ThemeManager {
         p.edit().putInt(KEY, mode).apply();
         apply(activity);
         activity.recreate();
+    }
+
+    public static void applySystemBars(Activity a) {
+        if (a == null || a.getWindow() == null) return;
+        boolean dark = isDark(a);
+        int flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE;
+        if (!dark) {
+            flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+            if (Build.VERSION.SDK_INT >= 26) flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        }
+        a.getWindow().getDecorView().setSystemUiVisibility(flags);
+        a.getWindow().setStatusBarColor(Color.TRANSPARENT);
+        a.getWindow().setNavigationBarColor(dark
+                ? Color.parseColor("#0B1017") : Color.parseColor("#F4F6F9"));
     }
 
     public static boolean isDark(Context context) {
@@ -100,7 +122,10 @@ public final class ThemeManager {
                 tv.setHintTextColor(faint(a));
                 v.setBackground(lightInput(a));
             }
-            if (v instanceof Button) {
+            if (v.getId() == R.id.statusChip) {
+                v.setBackground(lightSecondary(a));
+                tv.setTextColor(mapColor(originalText));
+            } else if (v instanceof Button) {
                 boolean selected = originalText == Color.WHITE;
                 boolean primary = v.getId() == R.id.addProfileButton
                         || v.getId() == R.id.testSaveButton;

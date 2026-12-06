@@ -185,6 +185,38 @@
                     android:textSize="12sp" />
             </LinearLayout>
 
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:background="@drawable/bg_card"
+                android:orientation="vertical"
+                android:padding="16dp">
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="路由器已有配置"
+                    android:textColor="#93A1B3"
+                    android:textSize="12sp" />
+
+                <TextView
+                    android:id="@+id/subscriptionConfigsStatus"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="读取中…"
+                    android:textColor="#5B6B7D"
+                    android:textSize="12sp" />
+
+                <LinearLayout
+                    android:id="@+id/subscriptionConfigsContainer"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:orientation="vertical" />
+            </LinearLayout>
+
             <TextView
                 android:id="@+id/subscriptionStatus"
                 android:layout_width="match_parent"

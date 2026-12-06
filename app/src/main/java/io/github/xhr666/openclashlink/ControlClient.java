@@ -45,7 +45,11 @@ public class ControlClient {
                 .append("&action=").append(URLEncoder.encode(action, "UTF-8"));
         if (key != null) url.append("&key=").append(URLEncoder.encode(key, "UTF-8"));
         if (value != null) url.append("&value=").append(URLEncoder.encode(value, "UTF-8"));
-        HttpURLConnection conn = (HttpURLConnection) new URL(url.toString()).openConnection();
+        return request(url.toString(), action);
+    }
+
+    private JSONObject request(String url, String action) throws Exception {
+        HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
         conn.setConnectTimeout(8000);
         conn.setReadTimeout(30000);
         conn.setRequestProperty("Accept", "application/json");
@@ -65,6 +69,40 @@ public class ControlClient {
             throw new IllegalStateException(obj.optString("error", "控制端返回错误"));
         }
         return obj;
+    }
+
+    public JSONObject lgGet() throws Exception {
+        return get("lg_get");
+    }
+
+    public JSONObject lgSet(String allowIps, String blockIps) throws Exception {
+        StringBuilder url = new StringBuilder(baseUrl)
+                .append("?t=").append(URLEncoder.encode(token, "UTF-8"))
+                .append("&action=lg_set")
+                .append("&allow_ips=").append(URLEncoder.encode(allowIps, "UTF-8"))
+                .append("&block_ips=").append(URLEncoder.encode(blockIps, "UTF-8"));
+        return request(url.toString(), "lg_set");
+    }
+
+    public JSONObject aclGet() throws Exception {
+        return get("acl_get");
+    }
+
+    public JSONObject aclSet(String mode, String blackIps, String blackMacs,
+                             String whiteIps, String whiteMacs) throws Exception {
+        StringBuilder url = new StringBuilder(baseUrl)
+                .append("?t=").append(URLEncoder.encode(token, "UTF-8"))
+                .append("&action=acl_set")
+                .append("&mode=").append(URLEncoder.encode(mode, "UTF-8"))
+                .append("&black_ips=").append(URLEncoder.encode(blackIps, "UTF-8"))
+                .append("&black_macs=").append(URLEncoder.encode(blackMacs, "UTF-8"))
+                .append("&white_ips=").append(URLEncoder.encode(whiteIps, "UTF-8"))
+                .append("&white_macs=").append(URLEncoder.encode(whiteMacs, "UTF-8"));
+        return request(url.toString(), "acl_set");
+    }
+
+    public JSONObject configList() throws Exception {
+        return get("config_list");
     }
 
     public JSONObject status() throws Exception {

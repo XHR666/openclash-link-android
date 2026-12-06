@@ -18,7 +18,10 @@ echo 'Cache-Control: no-store'
 echo 'Access-Control-Allow-Origin: *'
 echo
 
-q() { printf '%s\n' "$QUERY_STRING" | tr '&' '\n' | sed -n "s/^$1=//p" | head -1; }
+urldecode() {
+  printf '%s' "$1" | sed 's/+/ /g; s/%2C/,/g; s/%2c/,/g; s/%3A/:/g; s/%3a/:/g; s/%2F/\//g; s/%2f/\//g; s/%2E/./g; s/%2e/./g; s/%2D/-/g; s/%2d/-/g; s/%5F/_/g; s/%5f/_/g; s/%20/ /g; s/%25/%/g'
+}
+q() { urldecode "$(printf '%s\n' "$QUERY_STRING" | tr '&' '\n' | sed -n "s/^$1=//p" | head -1)"; }
 t=$(q t)
 if [ "$t" != "$TOKEN" ]; then
   printf '{"ok":false,"error":"bad token"}\n'
@@ -99,6 +102,129 @@ case "$action" in
     fi
     printf '{"ok":true,"proxy_mode":"%s","core_mode":"%s","en_mode":"%s","operation_mode":"%s","china_ip_route":"%s","sniffer":"%s","dns_proxy":"%s","stream":"%s","tun_up":%s,"direct":%s,%s}\n' \
       "$pm" "$cm" "$em" "$om" "$cn" "$sn" "$dns" "$st" "$tun_up" "$direct" "$(leak_status_json)"
+    ;;
+  lg_get)
+    printf '{"ok":true,"allow_ips":['
+    first=1
+    [ -f /etc/leakguard/allow_ips ] && while read -r x; do
+      [ -n "$x" ] || continue
+      [ "$first" -eq 1 ] || printf ','; first=0
+      printf '"%s"' "$x"
+    done < /etc/leakguard/allow_ips
+    printf '],"block_ips":['
+    first=1
+    [ -f /etc/leakguard/block_ips ] && while read -r x; do
+      [ -n "$x" ] || continue
+      [ "$first" -eq 1 ] || printf ','; first=0
+      printf '"%s"' "$x"
+    done < /etc/leakguard/block_ips
+    printf '],"leases":['
+    first=1
+    [ -f /tmp/dhcp.leases ] && while read -r exp mac ip host rest; do
+      [ -n "$ip" ] || continue
+      host=$(printf '%s' "$host" | tr -d '"\\' | cut -c1-64)
+      [ "$first" -eq 1 ] || printf ','; first=0
+      printf '{"ip":"%s","mac":"%s","host":"%s"}' "$ip" "$mac" "$host"
+    done < /tmp/dhcp.leases
+    printf ']}\n'
+    ;;
+  lg_set)
+    mkdir -p /etc/leakguard
+    write_ips() {
+      f=$1; csv=$2
+      : > "$f"
+      oldifs=$IFS; IFS=','
+      for item in $csv; do
+        item=$(printf '%s' "$item" | tr -d ' ')
+        case "$item" in
+          ''|*[!0-9A-Fa-f:.]*) continue;;
+        esac
+        printf '%s\n' "$item" >> "$f"
+      done
+      IFS=$oldifs
+    }
+    write_ips /etc/leakguard/allow_ips "$(q allow_ips)"
+    write_ips /etc/leakguard/block_ips "$(q block_ips)"
+    "$LEAKGUARD_BIN" apply >/dev/null 2>&1 || true
+    printf '{"ok":true,"action":"lg_set"}\n'
+    ;;
+  acl_get)
+    mode=$(uci_get openclash.config.lan_ac_mode); [ -n "$mode" ] || mode=0
+    out_mode=black; [ "$mode" = "1" ] && out_mode=white
+    printf '{"ok":true,"mode":"%s","black_ips":[' "$out_mode"
+    first=1
+    for x in $(uci -q get openclash.config.lan_ac_black_ips 2>/dev/null); do
+      [ "$first" -eq 1 ] || printf ','; first=0
+      printf '"%s"' "$x"
+    done
+    printf '],"black_macs":['
+    first=1
+    for x in $(uci -q get openclash.config.lan_ac_black_macs 2>/dev/null); do
+      [ "$first" -eq 1 ] || printf ','; first=0
+      printf '"%s"' "$x"
+    done
+    printf '],"white_ips":['
+    first=1
+    for x in $(uci -q get openclash.config.lan_ac_white_ips 2>/dev/null); do
+      [ "$first" -eq 1 ] || printf ','; first=0
+      printf '"%s"' "$x"
+    done
+    printf '],"white_macs":['
+    first=1
+    for x in $(uci -q get openclash.config.lan_ac_white_macs 2>/dev/null); do
+      [ "$first" -eq 1 ] || printf ','; first=0
+      printf '"%s"' "$x"
+    done
+    printf '],"leases":['
+    first=1
+    [ -f /tmp/dhcp.leases ] && while read -r exp mac ip host rest; do
+      [ -n "$ip" ] || continue
+      host=$(printf '%s' "$host" | tr -d '"\\' | cut -c1-64)
+      [ "$first" -eq 1 ] || printf ','; first=0
+      printf '{"ip":"%s","mac":"%s","host":"%s"}' "$ip" "$mac" "$host"
+    done < /tmp/dhcp.leases
+    printf ']}\n'
+    ;;
+  acl_set)
+    mode=$(q mode); [ "$mode" = "white" ] && mode=1 || mode=0
+    set_list() {
+      key=$1; csv=$2
+      uci -q delete "openclash.config.$key" 2>/dev/null || true
+      oldifs=$IFS; IFS=','
+      for item in $csv; do
+        item=$(printf '%s' "$item" | tr -d ' ')
+        case "$item" in
+          ''|*[!0-9A-Fa-f:./]*) continue;;
+        esac
+        uci add_list "openclash.config.$key=$item" 2>/dev/null || true
+      done
+      IFS=$oldifs
+    }
+    set_list lan_ac_black_ips "$(q black_ips)"
+    set_list lan_ac_black_macs "$(q black_macs)"
+    set_list lan_ac_white_ips "$(q white_ips)"
+    set_list lan_ac_white_macs "$(q white_macs)"
+    uci set openclash.config.lan_ac_mode="$mode"
+    uci commit openclash
+    [ "$(uci_get openclash.config.enable)" = "1" ] && setsid /etc/init.d/openclash restart >/tmp/oc-acl-restart.log 2>&1 &
+    printf '{"ok":true,"mode":"%s"}\n' "$([ "$mode" = "1" ] && echo white || echo black)"
+    ;;
+  config_list)
+    active_path=$(uci_get openclash.config.config_path)
+    cfg_dir=/etc/openclash/config
+    printf '{"ok":true,"active":"%s","configs":[' "${active_path##*/}"
+    first=1
+    for f in "$cfg_dir"/*.yaml; do
+      [ -f "$f" ] || continue
+      name=${f##*/}; name=${name%.yaml}
+      size=$(wc -c < "$f" 2>/dev/null | tr -d ' '); [ -n "$size" ] || size=0
+      mtime=$(date -r "$f" '+%Y-%m-%d %H:%M' 2>/dev/null)
+      active=false; [ "$f" = "$active_path" ] && active=true
+      [ "$first" -eq 1 ] || printf ','
+      first=0
+      printf '{"name":"%s","size":%s,"mtime":"%s","active":%s}' "$name" "$size" "$mtime" "$active"
+    done
+    printf ']}\n'
     ;;
   check)
     "$LEAKGUARD_BIN" check >/dev/null 2>&1 || true

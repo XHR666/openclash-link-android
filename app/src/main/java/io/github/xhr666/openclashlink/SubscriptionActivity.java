@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.Dialog;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
+import android.content.Context;
 import android.os.Bundle;
 import android.text.InputType;
 import android.view.Gravity;
@@ -15,6 +16,9 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 import java.net.URI;
 import java.text.SimpleDateFormat;
@@ -38,6 +42,13 @@ public class SubscriptionActivity extends Activity {
     private TextView expire;
     private TextView updated;
     private ProgressBar progress;
+    private TextView configsStatus;
+    private LinearLayout configsContainer;
+
+    @Override
+    protected void attachBaseContext(Context base) {
+        super.attachBaseContext(ThemeManager.wrap(base));
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -61,6 +72,8 @@ public class SubscriptionActivity extends Activity {
         expire = findViewById(R.id.subscriptionExpire);
         updated = findViewById(R.id.subscriptionUpdated);
         progress = findViewById(R.id.subscriptionProgress);
+        configsStatus = findViewById(R.id.subscriptionConfigsStatus);
+        configsContainer = findViewById(R.id.subscriptionConfigsContainer);
 
         urlInput.setText(profile.subscriptionUrl);
         nameInput.setText(profile.subscriptionName);
@@ -75,6 +88,46 @@ public class SubscriptionActivity extends Activity {
         saveButton.setOnClickListener(v -> confirmSave());
 
         ThemeManager.applyViewTheme(this, findViewById(R.id.subscriptionRoot));
+        loadConfigs();
+    }
+
+    private void loadConfigs() {
+        if (configsContainer == null) return;
+        executor.execute(() -> {
+            try {
+                JSONObject data = new ControlClient(profile.controlUrl, profile.controlToken).configList();
+                JSONArray list = data.optJSONArray("configs");
+                runOnUiThread(() -> renderConfigs(list, data.optString("active", "")));
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    if (configsStatus != null) configsStatus.setText("读取配置失败：" + friendly(e));
+                });
+            }
+        });
+    }
+
+    private void renderConfigs(JSONArray list, String active) {
+        if (configsContainer == null) return;
+        configsContainer.removeAllViews();
+        int count = list == null ? 0 : list.length();
+        if (count == 0) {
+            configsStatus.setText("路由器暂无已保存配置");
+            return;
+        }
+        configsStatus.setText("共 " + count + " 个配置，当前 " + (active.isEmpty() ? "—" : active));
+        for (int i = 0; i < count; i++) {
+            JSONObject c = list.optJSONObject(i);
+            if (c == null) continue;
+            String name = c.optString("name", "config");
+            boolean isActive = c.optBoolean("active", false);
+            TextView row = new TextView(this);
+            row.setTextSize(13);
+            row.setTextColor(isActive ? ThemeManager.accent(this) : ThemeManager.text(this));
+            row.setPadding(0, Ui.dp(this, 7), 0, Ui.dp(this, 7));
+            row.setText(name + (isActive ? "   当前使用" : "")
+                    + "   " + c.optString("mtime", ""));
+            configsContainer.addView(row);
+        }
     }
 
     private void fetch() {

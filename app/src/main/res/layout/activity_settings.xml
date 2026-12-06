@@ -165,7 +165,7 @@
                     android:background="@drawable/bg_secondary"
                     android:text="允许在其他应用上显示提醒"
                     android:textAllCaps="false"
-                    android:textColor="#E8EEF6" />
+                    android:textColor="#E8EEF6" android:stateListAnimator="@null" android:elevation="0dp" android:backgroundTint="@null" />
 
                 <Button
                     android:id="@+id/previewOverlayButton"
@@ -175,7 +175,7 @@
                     android:background="@drawable/bg_secondary"
                     android:text="测试悬浮提醒"
                     android:textAllCaps="false"
-                    android:textColor="#E8EEF6" />
+                    android:textColor="#E8EEF6" android:stateListAnimator="@null" android:elevation="0dp" android:backgroundTint="@null" />
             </LinearLayout>
 
             <LinearLayout
@@ -201,7 +201,7 @@
                     android:background="@drawable/bg_secondary"
                     android:text="检查更新"
                     android:textAllCaps="false"
-                    android:textColor="#E8EEF6" />
+                    android:textColor="#E8EEF6" android:stateListAnimator="@null" android:elevation="0dp" android:backgroundTint="@null" />
 
                 <TextView
                     android:id="@+id/updateStatus"
@@ -277,6 +277,46 @@
                 <TextView
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
+                    android:text="设备分流"
+                    android:textColor="#93A1B3"
+                    android:textSize="12sp" />
+
+                <Button
+                    android:id="@+id/guardButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="46dp"
+                    android:layout_marginTop="8dp"
+                    android:background="@drawable/bg_secondary"
+                    android:stateListAnimator="@null"
+                    android:elevation="0dp"
+                    android:text="LeakGuard 允许 / 阻断名单"
+                    android:textAllCaps="false"
+                    android:textColor="#E8EEF6" android:backgroundTint="@null" />
+
+                <Button
+                    android:id="@+id/aclButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="46dp"
+                    android:layout_marginTop="8dp"
+                    android:background="@drawable/bg_secondary"
+                    android:stateListAnimator="@null"
+                    android:elevation="0dp"
+                    android:text="管理白名单 / 黑名单"
+                    android:textAllCaps="false"
+                    android:textColor="#E8EEF6" android:backgroundTint="@null" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:background="@drawable/bg_card"
+                android:orientation="vertical"
+                android:padding="14dp">
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
                     android:text="清理"
                     android:textColor="#93A1B3"
                     android:textSize="12sp" />
@@ -289,7 +329,7 @@
                     android:background="@drawable/bg_secondary"
                     android:text="清空全部日志"
                     android:textAllCaps="false"
-                    android:textColor="#E8EEF6" />
+                    android:textColor="#E8EEF6" android:stateListAnimator="@null" android:elevation="0dp" android:backgroundTint="@null" />
 
                 <Button
                     android:id="@+id/clearCacheButton"
@@ -299,7 +339,7 @@
                     android:background="@drawable/bg_secondary"
                     android:text="清理应用缓存"
                     android:textAllCaps="false"
-                    android:textColor="#E8EEF6" />
+                    android:textColor="#E8EEF6" android:stateListAnimator="@null" android:elevation="0dp" android:backgroundTint="@null" />
             </LinearLayout>
 
             <LinearLayout
@@ -325,7 +365,7 @@
                     android:background="@drawable/bg_secondary"
                     android:text="打开 GitHub 仓库"
                     android:textAllCaps="false"
-                    android:textColor="#E8EEF6" />
+                    android:textColor="#E8EEF6" android:stateListAnimator="@null" android:elevation="0dp" android:backgroundTint="@null" />
             </LinearLayout>
         </LinearLayout>
     </ScrollView>

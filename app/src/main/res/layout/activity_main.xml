@@ -185,7 +185,7 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="4dp"
-                            android:text="OpenClash 已停止；代理模式、节点和泄漏检测暂不可用。"
+                            android:text="OpenClash 已停止；直连不代理海外站点。whoer 等海外目标超时或 QUIC 报错属于网络侧阻断，不是 App 的协议 bug；百度等国内站点可正常访问。"
                             android:textColor="#93A1B3"
                             android:textSize="12sp" />
 
@@ -464,7 +464,7 @@
                                 android:background="@drawable/bg_segment"
                                 android:text="规则"
                                 android:textAllCaps="false"
-                                android:textColor="#E8EEF6" />
+                                android:textColor="#E8EEF6" android:stateListAnimator="@null" android:elevation="0dp" android:backgroundTint="@null" />
 
                             <Button
                                 android:id="@+id/modeGlobal"
@@ -476,7 +476,7 @@
                                 android:background="@drawable/bg_segment"
                                 android:text="全局"
                                 android:textAllCaps="false"
-                                android:textColor="#E8EEF6" />
+                                android:textColor="#E8EEF6" android:stateListAnimator="@null" android:elevation="0dp" android:backgroundTint="@null" />
 
                             <Button
                                 android:id="@+id/modeDirect"
@@ -487,7 +487,7 @@
                                 android:background="@drawable/bg_segment"
                                 android:text="直连"
                                 android:textAllCaps="false"
-                                android:textColor="#E8EEF6" />
+                                android:textColor="#E8EEF6" android:stateListAnimator="@null" android:elevation="0dp" android:backgroundTint="@null" />
                         </LinearLayout>
 
                         <Button
@@ -498,7 +498,7 @@
                             android:background="@drawable/bg_secondary"
                             android:text="刷新状态"
                             android:textAllCaps="false"
-                            android:textColor="#E8EEF6" />
+                            android:textColor="#E8EEF6" android:stateListAnimator="@null" android:elevation="0dp" android:backgroundTint="@null" />
                     </LinearLayout>
 
                     <LinearLayout
@@ -576,7 +576,7 @@
                             android:background="@drawable/bg_secondary"
                             android:text="测速全部"
                             android:textAllCaps="false"
-                            android:textColor="#E8EEF6" />
+                            android:textColor="#E8EEF6" android:stateListAnimator="@null" android:elevation="0dp" android:backgroundTint="@null" />
                     </LinearLayout>
 
                     <TextView

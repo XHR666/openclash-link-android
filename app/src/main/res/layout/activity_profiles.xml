@@ -108,7 +108,7 @@
                         android:text="添加设备"
                         android:textColor="#FFFFFF"
                         android:textSize="16sp"
-                        android:textStyle="bold" />
+                        android:textStyle="bold" android:stateListAnimator="@null" android:elevation="0dp" android:backgroundTint="@null" />
 
                     <TextView
                         android:layout_width="match_parent"

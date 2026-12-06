@@ -47,6 +47,11 @@ public class SettingsActivity extends Activity {
     private String pendingExportContent;
 
     @Override
+    protected void attachBaseContext(Context base) {
+        super.attachBaseContext(ThemeManager.wrap(base));
+    }
+
+    @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_settings);
@@ -73,6 +78,10 @@ public class SettingsActivity extends Activity {
             }
         });
         findViewById(R.id.githubButton).setOnClickListener(v -> open(releaseUrl));
+        findViewById(R.id.aclButton).setOnClickListener(v ->
+                startActivity(new android.content.Intent(this, AclActivity.class)));
+        findViewById(R.id.guardButton).setOnClickListener(v ->
+                startActivity(new android.content.Intent(this, GuardActivity.class)));
         findViewById(R.id.previewOverlayButton).setOnClickListener(v -> {
             Intent preview = new Intent(this, LinkService.class);
             preview.setAction(LinkService.ACTION_PREVIEW);

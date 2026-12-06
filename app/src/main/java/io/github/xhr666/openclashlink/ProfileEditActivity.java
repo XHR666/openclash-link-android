@@ -2,6 +2,7 @@ package io.github.xhr666.openclashlink;
 
 import android.app.Activity;
 import android.graphics.Color;
+import android.content.Context;
 import android.os.Bundle;
 import android.view.View;
 import android.widget.Button;
@@ -21,6 +22,11 @@ public class ProfileEditActivity extends Activity {
     private EditText controlToken;
     private TextView error;
     private Button testSave;
+
+    @Override
+    protected void attachBaseContext(Context base) {
+        super.attachBaseContext(ThemeManager.wrap(base));
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {

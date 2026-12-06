@@ -49,6 +49,11 @@ public class ProfilesActivity extends Activity {
     private Dialog leakDialog;
 
     @Override
+    protected void attachBaseContext(Context base) {
+        super.attachBaseContext(ThemeManager.wrap(base));
+    }
+
+    @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_profiles);

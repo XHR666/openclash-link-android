@@ -28,7 +28,9 @@ public class App extends Application {
         AppLog.init(this);
         AnrWatchdog.start();
         registerActivityLifecycleCallbacks(new ActivityLifecycleCallbacks() {
-            @Override public void onActivityCreated(Activity a, Bundle b) {}
+            @Override public void onActivityCreated(Activity a, Bundle b) {
+                a.getWindow().getDecorView().post(() -> ThemeManager.applySystemBars(a));
+            }
             @Override public void onActivityStarted(Activity a) {}
             @Override public void onActivityResumed(Activity a) { resumed++; }
             @Override public void onActivityPaused(Activity a) { if (resumed > 0) resumed--; }

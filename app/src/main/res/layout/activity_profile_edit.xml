@@ -181,7 +181,7 @@
                 android:text="测试并保存"
                 android:textColor="#FFFFFF"
                 android:textSize="15sp"
-                android:textStyle="bold" />
+                android:textStyle="bold" android:stateListAnimator="@null" android:elevation="0dp" android:backgroundTint="@null" />
 
             <Button
                 android:id="@+id/cancelButton"
@@ -191,7 +191,7 @@
                 android:background="@drawable/bg_secondary"
                 android:text="取消"
                 android:textColor="#E8EEF6"
-                android:textSize="14sp" />
+                android:textSize="14sp" android:stateListAnimator="@null" android:elevation="0dp" android:backgroundTint="@null" />
         </LinearLayout>
     </ScrollView>
 </FrameLayout>

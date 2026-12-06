@@ -68,6 +68,7 @@ public class ControlActivity extends Activity {
     private boolean lastSniffer = false;
     private boolean lastStream = false;
     private ViewFlipper pageFlipper;
+    private SwipeRefreshLayout controlRefresh;
     private GestureDetector pageGesture;
     private TextView tabOverview;
     private TextView tabNodes;
@@ -123,6 +124,12 @@ public class ControlActivity extends Activity {
         ThemeManager.applyViewTheme(this, findViewById(R.id.controlRoot));
         prefs = getSharedPreferences("openclash_link", MODE_PRIVATE);
         pageFlipper = findViewById(R.id.pageFlipper);
+        controlRefresh = findViewById(R.id.controlRefresh);
+        controlRefresh.setColorSchemeColors(ThemeManager.accent(this));
+        controlRefresh.setProgressBackgroundColorSchemeColor(ThemeManager.surface(this));
+        controlRefresh.setOnRefreshListener(() -> {
+            if (!isFinishing()) connect();
+        });
         tabOverview = findViewById(R.id.tabOverview);
         tabNodes = findViewById(R.id.tabNodes);
         tabAdvanced = findViewById(R.id.tabAdvanced);
@@ -744,6 +751,7 @@ public class ControlActivity extends Activity {
     }
 
     private void setBusy(boolean busy, String text) {
+        if (!busy && controlRefresh != null) controlRefresh.setRefreshing(false);
         statusText.setText(text);
         findViewById(R.id.refreshButton).setEnabled(!busy);
         findViewById(R.id.scanButton).setEnabled(!busy);

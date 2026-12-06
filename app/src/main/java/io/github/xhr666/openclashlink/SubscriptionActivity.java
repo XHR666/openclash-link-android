@@ -15,6 +15,7 @@ import android.view.WindowManager;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import org.json.JSONArray;
@@ -44,6 +45,8 @@ public class SubscriptionActivity extends Activity {
     private ProgressBar progress;
     private TextView configsStatus;
     private LinearLayout configsContainer;
+    private LinearLayout form;
+    private ScrollView scroll;
 
     @Override
     protected void attachBaseContext(Context base) {
@@ -74,10 +77,22 @@ public class SubscriptionActivity extends Activity {
         progress = findViewById(R.id.subscriptionProgress);
         configsStatus = findViewById(R.id.subscriptionConfigsStatus);
         configsContainer = findViewById(R.id.subscriptionConfigsContainer);
+        form = findViewById(R.id.subscriptionForm);
+        scroll = findViewById(R.id.subscriptionScroll);
+        if (form != null && profile.subscriptionUrl != null && !profile.subscriptionUrl.isEmpty()) {
+            form.setVisibility(android.view.View.GONE);
+        }
         findViewById(R.id.addSubscriptionButton).setOnClickListener(v -> {
+            if (form != null) form.setVisibility(android.view.View.VISIBLE);
+            if (scroll != null) scroll.smoothScrollTo(0, 0);
             urlInput.requestFocus();
             urlInput.setSelection(urlInput.getText().length());
-            status.setText("填写订阅地址后点“读取并校验”");
+            urlInput.setText("");
+            nameInput.setText("");
+            pending = null;
+            saveButton.setEnabled(false);
+            fetchButton.setText("读取并校验");
+            status.setText("添加新订阅：填写地址并读取校验");
             android.view.inputmethod.InputMethodManager imm =
                     (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
             if (imm != null) imm.showSoftInput(urlInput, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);

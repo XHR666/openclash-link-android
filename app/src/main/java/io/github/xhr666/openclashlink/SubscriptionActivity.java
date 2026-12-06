@@ -242,23 +242,25 @@ public class SubscriptionActivity extends Activity {
 
     private void fetch() {
         String url = urlInput.getText().toString().trim();
+        if (url.isEmpty()) url = profile.subscriptionUrl == null ? "" : profile.subscriptionUrl.trim();
         if (url.isEmpty()) {
             status.setText("请填写订阅地址");
             return;
         }
+        final String requestUrl = url;
         setBusy(true, "正在读取订阅…");
         executor.execute(() -> {
             try {
-                SubscriptionFetcher.Data data = SubscriptionFetcher.fetch(url);
+                SubscriptionFetcher.Data data = SubscriptionFetcher.fetch(requestUrl);
                 runOnUiThread(() -> {
                     pending = data;
                     String name = nameInput.getText().toString().trim();
-                    if (name.isEmpty()) name = hostOf(url);
+                    if (name.isEmpty()) name = hostOf(requestUrl);
                     nameInput.setText(name);
                     showUsage(name, data.website, data.userinfo, System.currentTimeMillis());
                     status.setText("订阅读取成功：" + data.body.length() / 1024 + " KB"
                             + (data.userinfo.isEmpty() ? "；未提供用量头" : ""));
-                    profile.subscriptionUrl = url;
+                    profile.subscriptionUrl = requestUrl;
                     profile.subscriptionName = name;
                     profile.subscriptionUserinfo = data.userinfo;
                     profile.subscriptionWebsite = data.website;

@@ -40,6 +40,8 @@ import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
@@ -580,6 +582,7 @@ public class ControlActivity extends Activity {
         findViewById(R.id.runTun).setOnClickListener(v -> applyRunMode("tun", "TUN 模式"));
         findViewById(R.id.runMixed).setOnClickListener(v -> applyRunMode("mixed", "混合模式"));
         findViewById(R.id.directExitButton).setOnClickListener(v -> applyDirect(false));
+        findViewById(R.id.directDiagButton).setOnClickListener(v -> diagnoseDirect());
         findViewById(R.id.subscriptionButton).setOnClickListener(v ->
                 startActivity(new Intent(this, SubscriptionActivity.class)));
         findViewById(R.id.appSettingsButton).setOnClickListener(v ->
@@ -954,6 +957,80 @@ public class ControlActivity extends Activity {
                 b.setTextColor(ThemeManager.text(this));
             }
         }
+    }
+
+
+    private void diagnoseDirect() {
+        Toast.makeText(this, "正在诊断直连 DNS/站点…", Toast.LENGTH_SHORT).show();
+        diagnosticsExecutor.execute(() -> {
+            String baidu = probeHead("https://www.baidu.com/");
+            String whoer = probeHead("https://whoer.net/");
+            main.post(() -> showDirectDiag(baidu, whoer));
+        });
+    }
+
+    private String probeHead(String urlText) {
+        long start = System.currentTimeMillis();
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(urlText);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(5000);
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestMethod("HEAD");
+            conn.setRequestProperty("User-Agent", "OpenClash-Link/2.0");
+            int code = conn.getResponseCode();
+            return "HTTP " + code + " · " + (System.currentTimeMillis() - start) + "ms";
+        } catch (Exception e) {
+            return "失败 · " + (System.currentTimeMillis() - start) + "ms · "
+                    + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private void showDirectDiag(String baidu, String whoer) {
+        Dialog dialog = new Dialog(this);
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setBackground(Ui.card(this));
+        panel.setPadding(Ui.dp(this, 20), Ui.dp(this, 18), Ui.dp(this, 20), Ui.dp(this, 14));
+        TextView title = new TextView(this);
+        title.setText("直连网络诊断");
+        title.setTextSize(18);
+        title.setTypeface(null, android.graphics.Typeface.BOLD);
+        title.setTextColor(ThemeManager.text(this));
+        panel.addView(title);
+        TextView body = new TextView(this);
+        body.setText("百度  " + baidu + "\nwhoer  " + whoer
+                + "\n\n直连不经过代理。海外站点超时或 QUIC 报错通常来自运营商/防火墙；国内站点正常即说明本地网络可用。");
+        body.setTextSize(13);
+        body.setTextColor(ThemeManager.muted(this));
+        body.setLineSpacing(Ui.dp(this, 3), 1f);
+        body.setPadding(0, Ui.dp(this, 10), 0, Ui.dp(this, 10));
+        panel.addView(body);
+        TextView close = new TextView(this);
+        close.setText("关闭");
+        close.setTextSize(14);
+        close.setTextColor(ThemeManager.accent(this));
+        close.setGravity(Gravity.END);
+        close.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 4));
+        close.setOnClickListener(v -> dialog.dismiss());
+        panel.addView(close);
+        dialog.setContentView(panel);
+        ThemeManager.applyViewTheme(this, panel);
+        Window window = dialog.getWindow();
+        if (window != null) {
+            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            window.setGravity(Gravity.CENTER);
+            WindowManager.LayoutParams lp = window.getAttributes();
+            lp.dimAmount = 0.55f;
+            window.setAttributes(lp);
+            window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+        }
+        dialog.show();
     }
 
     private void applyDirect(boolean enable) {

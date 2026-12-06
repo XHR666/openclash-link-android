@@ -209,6 +209,18 @@ case "$action" in
     [ "$(uci_get openclash.config.enable)" = "1" ] && setsid /etc/init.d/openclash restart >/tmp/oc-acl-restart.log 2>&1 &
     printf '{"ok":true,"mode":"%s"}\n' "$([ "$mode" = "1" ] && echo white || echo black)"
     ;;
+  config_use)
+    name=$(q name)
+    case "$name" in ''|*[!A-Za-z0-9._-]*) printf '{"ok":false,"error":"bad config name"}\n'; exit 0;; esac
+    target=/etc/openclash/config/$name.yaml
+    [ -f "$target" ] || { printf '{"ok":false,"error":"config not found"}\n'; exit 0; }
+    uci set openclash.config.config_path="$target"
+    uci commit openclash
+    if [ "$(uci_get openclash.config.enable)" = "1" ]; then
+      setsid /etc/init.d/openclash restart >/tmp/oc-config-use-restart.log 2>&1 &
+    fi
+    printf '{"ok":true,"name":"%s","restarting":%s}\n' "$name" "$([ "$(uci_get openclash.config.enable)" = "1" ] && echo true || echo false)"
+    ;;
   config_list)
     active_path=$(uci_get openclash.config.config_path)
     cfg_dir=/etc/openclash/config

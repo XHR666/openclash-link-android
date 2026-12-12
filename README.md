@@ -1,66 +1,379 @@
 # OpenClash Link
 
-Android controller and leak guard for a self-hosted OpenClash / Mihomo router.
+[English](#english) · [简体中文](#简体中文)
 
-OpenClash Link is an independent MIT-licensed project. It is not affiliated
-with OpenClash, Mihomo, Proxly, or any proxy provider.
+An independent Android controller and leak guard for a self-hosted
+**OpenClash / Mihomo** router. It is not affiliated with OpenClash, Mihomo,
+Proxly, AdGuard, or any proxy provider.
 
-## What it does
+---
 
-- Launch screen lists paired routers; tap a card to open its control screen.
-- Adding a device validates both controller and LeakGuard endpoints before
-  saving; incomplete or unreachable profiles are rejected.
+## English
 
-- Connects to the OpenClash / Mihomo external controller over LAN.
-- Switches proxy groups and nodes; shows the selected node.
-- Rule / Global / Direct mode, plus OpenClash quick settings:
-  run mode, China bypass, sniffer, DNS proxy, streaming unlock.
-- On app launch, tests every selectable node once and displays latency.
-  **The scanner never changes the selected node.**
-- Optional foreground notification with up/down speed, state, and actions.
-- A persistent **global direct mode** switch for configuring the router
-  without any proxy.
-- LeakGuard: the router-side companion checks egress IP vs DNS resolver,
-  and can block **all LAN-to-WAN forwarding** until the user allows traffic
-  again. While a proxy mode is enabled, a China egress is treated as a
-  proxy failure rather than a healthy match.
+### What it is
 
-## Requirements
+OpenClash Link is a native Android app (Java, no WebView UI) plus a small
+router-side control companion. The APK is a controller and diagnostics client;
+it is **not** a VPN client and does not bypass the router.
 
-- Android 16 (API 36) phone/tablet; the app targets API 35 and works on
-  Android 8+ in principle, but only Android 16 is the tested target.
-- OpenClash / Mihomo controller reachable on the LAN, usually
-  `http://192.168.1.1:9090`.
-- For quick settings and fail-closed: the router-side companion in
-  `router/` installed on OpenWrt, plus its token.
+Main features:
 
-## Build
+- Paired-router list and editable profiles.
+- Three-page control console: Overview, Nodes, Advanced.
+- Rule / Global / Direct mode and OpenClash run modes:
+  Enhanced, TUN, Mixed.
+- Live node/group selection and latency scan (scan never changes the node).
+- TUN switch with a real 55-second rollback countdown and watchdog.
+- Egress/DNS, WebRTC, STUN, keyless IP reputation, and multi-site probes.
+- Subscription read/update/write with usage and expiry, plus router config
+  listing/switching.
+- Foreground notification with speed, IP/DNS, single-instance check and
+  alerts; system overlay over other apps.
+- Light / dark / follow-system theme, ANR/runtime/crash logs, export/copy,
+  clear logs/cache.
+- OpenClash device ACL (black/white list) and LeakGuard device allow/block
+  lists.
+
+### What is required
+
+| Component | Requirement |
+|---|---|
+| Phone/tablet | Android 8.0+ (`minSdk 26`); built against API 35 |
+| Router | OpenWrt with OpenClash / Mihomo installed |
+| OpenClash API | External controller reachable on the LAN, normally `:9090` |
+| Router companion | `router/` installed on the router and served by uhttpd CGI |
+| Control endpoint | Normally `http://<router>:8081/cgi-bin/oc` |
+| Optional | AdGuard Home on the router for the app's Direct-mode DNS switch |
+
+The app alone cannot pair successfully: profile validation checks both the
+OpenClash controller and the router control endpoint in `router/`.
+
+### Install the signed APK (end users)
+
+1. Open the [Releases](https://github.com/XHR666/openclash-link-android/releases)
+   page and download the APK from the latest release.
+   - Stable history starts at `v2.0.0`; newer 2.0.1 builds are currently beta.
+2. Allow installation from the browser/file manager if Android asks.
+3. Install the APK. The release APK is signed; do not install a re-signed
+   APK from an unknown mirror.
+4. Install the router companion first, then open the app and add the router.
+
+### Install the router companion (required)
+
+On a machine that can SSH to the router:
 
 ```sh
-# Ensure ANDROID_HOME and JDK 17 are on PATH
-gradle :app:testDebugUnitTest
-gradle :app:assembleDebug
-gradle :app:assembleRelease
+scp -r router root@192.168.1.1:/tmp/openclash-link-router
+ssh root@192.168.1.1 'sh /tmp/openclash-link-router/install.sh'
 ```
 
-Release signing reads an untracked `key.properties`; the keystore is never
-committed. The generated APK is under `app/build/outputs/apk/`.
+The installer:
 
-## Router companion
+- writes `/usr/sbin/leakguard` and `/etc/init.d/leakguard`;
+- creates `/etc/leakguard.conf`, token and device-list files if missing;
+- installs `oc-control.cgi` into the detected uhttpd document root
+  (`/www` or `/www-control`);
+- **does not start the daemon and does not alter nftables**.
 
-See `docs/ROUTER-DEPLOY.md`. The installer only writes files and enables the
-service; it does **not** start the daemon or change nftables. Live blocking
-is a separate, explicitly approved step.
+Read the token on the router (never commit or post it):
 
-## Security / boundaries
+```sh
+cat /etc/leakguard.token
+```
 
-- Controller and LeakGuard tokens are never stored in this repository.
-- The app allows cleartext HTTP because it is intended for a private LAN.
-- Do not expose the controller or control endpoint to the public Internet.
-- The DNS consistency check is a heuristic. A single oracle can disagree
-  with another oracle; the app must show the evidence rather than claim
-  absolute leak-free operation.
+Make sure uhttpd serves CGI on the port used by the app (`8081` in the
+reference setup). If your uhttpd uses another port, enter that port in the
+profile.
 
-## License
+Start with dry-run first:
 
-MIT. See `LICENSE`.
+```sh
+grep DRY_RUN /etc/leakguard.conf     # should be 1
+/usr/sbin/leakguard check
+cat /tmp/leakguard/status.json
+```
+
+Live fail-closed mode is a separate, explicit decision:
+
+```sh
+sed -i 's/^DRY_RUN=.*/DRY_RUN=0/' /etc/leakguard.conf
+/etc/init.d/leakguard start
+```
+
+Rollback:
+
+```sh
+/etc/init.d/leakguard stop
+nft delete table inet leakguard 2>/dev/null || true
+```
+
+See [`docs/ROUTER-DEPLOY.md`](docs/ROUTER-DEPLOY.md) for details.
+
+### Pair the app
+
+In the app, add a router with:
+
+- **Controller URL**: `http://<router>:9090`
+- **Control URL**: `http://<router>:8081/cgi-bin/oc`
+- **LeakGuard token**: contents of `/etc/leakguard.token`
+
+The profile is only saved after both endpoints validate.
+
+### Build from source
+
+Requirements:
+
+- JDK 17
+- Android SDK Platform 35 and Build Tools
+- Network access for Gradle/AndroidX/OkHttp dependencies
+
+Create an untracked `local.properties`:
+
+```properties
+sdk.dir=/path/to/Android/Sdk
+```
+
+Build and test:
+
+```sh
+./gradlew :app:testDebugUnitTest
+./gradlew :app:assembleDebug
+# APK: app/build/outputs/apk/debug/app-debug.apk
+```
+
+Release build/signing:
+
+```sh
+cp key.properties.example key.properties
+# edit key.properties and create your own keystore
+./gradlew :app:assembleRelease
+```
+
+`key.properties`, `.signing/`, `local.properties`, `dist/` and build outputs
+are intentionally not tracked. The project's production signing key is not in
+the repository. Do not use someone else's release keystore.
+
+Full local check (tests, APK, signature, router state machine):
+
+```sh
+sh scripts/check.sh
+```
+
+### Standalone LeakGuard
+
+The router-side guard is also published separately, without AdGuard or the
+Android app:
+
+https://github.com/XHR666/leakguard-openwrt
+
+The standalone endpoint is `/cgi-bin/leakguard` and exposes only guard
+actions (`status`, `check`, `allow`, `block`, `lg_get`, `lg_set`). It is **not**
+a drop-in replacement for this app's full `/cgi-bin/oc` endpoint. Use this
+repo's `router/` installer when you want the full app experience.
+
+### Security and limits
+
+- The controller and control endpoint are HTTP on a **private LAN**. Do not
+  expose them to the internet.
+- WebRTC/STUN findings can detect a cellular/dual-channel leak but the app
+  cannot stop traffic that bypasses the router.
+- DNS consistency is heuristic; verify the evidence instead of treating one
+  oracle as absolute truth.
+- TUN/mixed modes restart OpenClash and can briefly interrupt the LAN. Keep
+  the 55-second rollback window.
+- The Direct-mode DNS switch uses AdGuard Home; without AdGuard that specific
+  switch is not available.
+
+### Troubleshooting
+
+| Symptom | Check |
+|---|---|
+| Profile will not save | `:9090` controller and `:8081/cgi-bin/oc` both reachable, token correct |
+| `unknown action` | You installed the standalone LeakGuard API instead of this repo's full control endpoint |
+| No CGI response | uhttpd `home` and CGI config; test `curl 'http://router:8081/cgi-bin/oc?t=...&action=status'` |
+| Direct mode fails | AdGuard Home exists/configured; or use Enhanced/TUN |
+| whoer/QUIC fails in Direct | Direct has no proxy; use the app's Direct Network Diagnosis and compare Baidu |
+| Theme looks wrong on OEM | Install the latest APK; Settings shows `System / App / Choice` for support |
+
+### License
+
+MIT. See [`LICENSE`](LICENSE).
+
+---
+
+## 简体中文
+
+### 项目是什么
+
+OpenClash Link 是一个独立的 Android 控制器 + 路由器端 LeakGuard 工具，
+面向自建的 **OpenClash / Mihomo** 路由器。它不是 VPN 客户端，不会替代
+路由器上的代理。项目与 OpenClash、Mihomo、Proxly、AdGuard 及任何机场无关。
+
+主要功能：
+
+- 已配对路由器列表、可编辑配置。
+- 三页控制台：概览、节点、高级。
+- 规则 / 全局 / 直连模式，以及增强 / TUN / 混合运行模式。
+- 节点/分组实时切换与延迟扫描（扫描不会自动切换节点）。
+- TUN 切换、真实 55 秒回滚倒计时与 watchdog。
+- 出口 IP/DNS、WebRTC、STUN、免密钥 IP 纯净度、多站点探测。
+- 订阅读取/更新/写入、用量/到期，以及路由器配置列表和切换。
+- 前台通知（速度、IP/DNS、单例检测、告警）、其他应用上层悬浮提醒。
+- 亮色/暗色/跟随系统、ANR/运行/崩溃日志、复制/导出、清空日志/缓存。
+- OpenClash 设备黑/白名单，以及 LeakGuard 设备允许/阻断名单。
+
+### 运行前提
+
+| 组件 | 要求 |
+|---|---|
+| 手机/平板 | Android 8.0+（`minSdk 26`），按 API 35 编译 |
+| 路由器 | 已安装 OpenClash / Mihomo 的 OpenWrt |
+| OpenClash 控制器 | 局域网可达，通常 `:9090` |
+| 路由器端组件 | 必须安装本仓库的 `router/`，并由 uhttpd CGI 提供 |
+| 控制地址 | 通常 `http://<路由器>:8081/cgi-bin/oc` |
+| 可选 | 路由器上的 AdGuard Home，用于 App 的直连 DNS 切换 |
+
+只安装 APK 不能完成配对：添加配置时会同时验证 OpenClash 控制器和
+`router/` 提供的控制端点。
+
+### 安装签名 APK（普通用户）
+
+1. 打开 [Releases](https://github.com/XHR666/openclash-link-android/releases)，
+   从最新 Release 下载 APK。
+   - 稳定版从 `v2.0.0` 开始；2.0.1 目前是 beta。
+2. Android 提示时允许浏览器/文件管理器安装。
+3. 安装。Release APK 已有签名；不要从来路不明的镜像安装重新签名的包。
+4. 先装路由器端组件，再打开 App 添加路由器。
+
+### 安装路由器端（必需）
+
+在能 SSH 到路由器的电脑上：
+
+```sh
+scp -r router root@192.168.1.1:/tmp/openclash-link-router
+ssh root@192.168.1.1 'sh /tmp/openclash-link-router/install.sh'
+```
+
+安装脚本会：
+
+- 写入 `/usr/sbin/leakguard` 和 `/etc/init.d/leakguard`；
+- 创建 `/etc/leakguard.conf`、token 和设备名单文件（不存在时）；
+- 自动识别 uhttpd 根目录（`/www` 或 `/www-control`），把
+  `oc-control.cgi` 安装到对应 `cgi-bin/oc`；
+- **不会启动守护进程，也不会修改 nftables**。
+
+在路由器读取 token（不要提交或发到公开 issue）：
+
+```sh
+cat /etc/leakguard.token
+```
+
+确认 uhttpd 在 App 使用的端口提供 CGI（参考配置是 `8081`）。如果你的
+uhttpd 用其他端口，在 App 配置里填实际端口。
+
+先 dry-run：
+
+```sh
+grep DRY_RUN /etc/leakguard.conf     # 应为 1
+/usr/sbin/leakguard check
+cat /tmp/leakguard/status.json
+```
+
+真正启用 fail-closed 是单独决定：
+
+```sh
+sed -i 's/^DRY_RUN=.*/DRY_RUN=0/' /etc/leakguard.conf
+/etc/init.d/leakguard start
+```
+
+回滚：
+
+```sh
+/etc/init.d/leakguard stop
+nft delete table inet leakguard 2>/dev/null || true
+```
+
+详细说明见 [`docs/ROUTER-DEPLOY.md`](docs/ROUTER-DEPLOY.md)。
+
+### 配对 App
+
+在 App 中添加路由器：
+
+- **控制器地址**：`http://<路由器>:9090`
+- **控制地址**：`http://<路由器>:8081/cgi-bin/oc`
+- **LeakGuard Token**：`/etc/leakguard.token` 的内容
+
+两个端点都验证通过后才会保存配置。
+
+### 从源码构建
+
+需要：
+
+- JDK 17
+- Android SDK Platform 35 与 Build Tools
+- 能访问 Gradle / AndroidX / OkHttp 依赖的网络
+
+创建不提交的 `local.properties`：
+
+```properties
+sdk.dir=/path/to/Android/Sdk
+```
+
+构建和测试：
+
+```sh
+./gradlew :app:testDebugUnitTest
+./gradlew :app:assembleDebug
+# APK: app/build/outputs/apk/debug/app-debug.apk
+```
+
+Release 签名：
+
+```sh
+cp key.properties.example key.properties
+# 编辑 key.properties 并创建你自己的 keystore
+./gradlew :app:assembleRelease
+```
+
+`key.properties`、`.signing/`、`local.properties`、`dist/` 和构建产物都不
+入库；仓库里没有生产签名私钥。不要使用别人的 release keystore。
+
+完整检查：
+
+```sh
+sh scripts/check.sh
+```
+
+### 独立 LeakGuard
+
+路由器端 LeakGuard 也可独立安装，不包含 AdGuard 或 Android App：
+
+https://github.com/XHR666/leakguard-openwrt
+
+独立 API 是 `/cgi-bin/leakguard`，只提供 guard 动作
+（`status`、`check`、`allow`、`block`、`lg_get`、`lg_set`）。它**不是**本
+App 完整 `/cgi-bin/oc` 后端的替代品。要使用完整 App，请安装本仓库的
+`router/`。
+
+### 安全边界
+
+- 控制器和控制端点都是**局域网 HTTP**，不要暴露到公网。
+- WebRTC/STUN 只能发现蜂窝/双通道绕过路由器的泄漏，不能阻止该类流量。
+- DNS 一致性是启发式检查，必须展示证据，不能宣称绝对无泄漏。
+- TUN/混合模式会重启 OpenClash，可能短暂中断局域网；保留 55 秒回滚窗口。
+- 直连 DNS 切换依赖 AdGuard Home；没有 AdGuard 时该切换不可用。
+
+### 常见问题
+
+| 现象 | 检查 |
+|---|---|
+| 配置保存不了 | `:9090` 控制器和 `:8081/cgi-bin/oc` 都可达，token 正确 |
+| `unknown action` | 装成了独立 LeakGuard API，而不是本仓库完整的 control endpoint |
+| CGI 无响应 | uhttpd 的 `home`/CGI 配置；`curl 'http://router:8081/cgi-bin/oc?t=...&action=status'` |
+| 直连切换失败 | AdGuard Home 是否存在且已配置；或改用增强/TUN |
+| 直连 whoer/QUIC 失败 | 直连不走代理，先看 App 的“直连网络诊断”并对比百度 |
+| OEM 主题异常 | 安装最新 APK；设置页会显示 `系统 / App / 选择` 供排查 |
+
+### 许可证
+
+MIT，见 [`LICENSE`](LICENSE)。

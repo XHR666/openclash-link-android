@@ -1,0 +1,7 @@
+# Copy to key.properties (ignored by git) and fill in your own keystore.
+# Do not commit key.properties or the .jks file.
+storeFile=.signing/release.jks
+storeType=JKS
+storePassword=CHANGE_ME
+keyAlias=openclash-link
+keyPassword=CHANGE_ME

@@ -167,9 +167,11 @@ Android app:
 https://github.com/XHR666/leakguard-openwrt
 
 The standalone endpoint is `/cgi-bin/leakguard` and exposes only guard
-actions (`status`, `check`, `allow`, `block`, `lg_get`, `lg_set`). It is **not**
-a drop-in replacement for this app's full `/cgi-bin/oc` endpoint. Use this
-repo's `router/` installer when you want the full app experience.
+actions (`status`, `check`, `allow`, `block`, `lg_get`, `lg_set`). Version 1.1.1
+also installs a LuCI **Services → LeakGuard** page (status, token, DHCP leases,
+log and actions). It is **not** a drop-in replacement for this app's full
+`/cgi-bin/oc` endpoint. Use this repo's `router/` installer when you want the
+full app experience; the full installer does not add the LuCI page.
 
 ### Security and limits
 
@@ -351,9 +353,10 @@ sh scripts/check.sh
 https://github.com/XHR666/leakguard-openwrt
 
 独立 API 是 `/cgi-bin/leakguard`，只提供 guard 动作
-（`status`、`check`、`allow`、`block`、`lg_get`、`lg_set`）。它**不是**本
-App 完整 `/cgi-bin/oc` 后端的替代品。要使用完整 App，请安装本仓库的
-`router/`。
+（`status`、`check`、`allow`、`block`、`lg_get`、`lg_set`）。v1.1.1 还会
+安装 LuCI 的 **服务 → LeakGuard** 页面（状态、token、DHCP 租约、日志、
+检查/放行/阻断）。它**不是**本 App 完整 `/cgi-bin/oc` 后端的替代品。
+要使用完整 App，请安装本仓库的 `router/`；完整安装脚本不会添加 LuCI 页面。
 
 ### 安全边界
 

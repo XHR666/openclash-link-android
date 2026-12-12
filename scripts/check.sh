@@ -4,7 +4,7 @@ set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 
-gradle :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease --no-daemon
+./gradlew :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease --no-daemon
 sh router/test_leakguard.sh
 
 APK="$ROOT/app/build/outputs/apk/release/app-release.apk"

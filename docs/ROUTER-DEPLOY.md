@@ -6,7 +6,8 @@ The companion consists of:
 - `/etc/init.d/leakguard` — procd service (not started by the installer).
 - `/etc/leakguard.conf` — interface/timing configuration.
 - `/etc/leakguard.token` — random LAN control token (600).
-- `/www-control/cgi-bin/oc` — LAN-only control endpoint used by the app.
+- `<uhttpd-home>/cgi-bin/oc` — LAN-only control endpoint used by the app;
+  the installer detects `/www` or `/www-control`.
 
 ## Install (writes files only)
 

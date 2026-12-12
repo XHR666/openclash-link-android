@@ -43,11 +43,17 @@ public final class SiteProbe {
             futures.add(executor.submit((Callable<Result>) () -> probe(site[0], site[1])));
         }
         List<Result> results = new ArrayList<>();
-        for (Future<Result> f : futures) {
+        long deadline = System.currentTimeMillis() + 8000;
+        for (int i = 0; i < futures.size(); i++) {
             try {
-                results.add(f.get(7, TimeUnit.SECONDS));
+                long remain = deadline - System.currentTimeMillis();
+                if (remain <= 0) throw new java.util.concurrent.TimeoutException();
+                results.add(futures.get(i).get(remain, TimeUnit.MILLISECONDS));
             } catch (Exception e) {
-                results.add(new Result("站点", "", -1, 0, "超时"));
+                futures.get(i).cancel(true);
+                String reason = e instanceof java.util.concurrent.TimeoutException ? "超时"
+                        : (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+                results.add(new Result(SITES[i][0], SITES[i][1], -1, 0, reason));
             }
         }
         return results;

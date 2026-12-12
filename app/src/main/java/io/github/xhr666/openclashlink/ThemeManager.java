@@ -182,7 +182,8 @@ public final class ThemeManager {
         return id == R.id.checkButton || id == R.id.allowButton || id == R.id.blockButton
                 || id == R.id.subscriptionButton || id == R.id.appSettingsButton
                 || id == R.id.subscriptionFetchButton || id == R.id.directExitButton
-                || id == R.id.directDiagButton || id == R.id.addSubscriptionButton;
+                || id == R.id.directDiagButton || id == R.id.addSubscriptionButton
+                || id == R.id.siteTestButton;
     }
 
     public static int tone(Context c, int color) {

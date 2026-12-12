@@ -95,6 +95,8 @@ public class ControlActivity extends Activity {
     private TextView purityStatus;
     private TextView sitesStatus;
     private LinearLayout sitesContainer;
+    private final java.util.concurrent.atomic.AtomicBoolean siteInFlight =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
     private LinearLayout groupsContainer;
     private final java.util.List<IpIntel.Source> puritySources = new java.util.ArrayList<>();
     private final java.util.concurrent.ExecutorService diagnosticsExecutor =
@@ -130,6 +132,11 @@ public class ControlActivity extends Activity {
         controlRefresh.setOnRefreshListener(() -> {
             if (!isFinishing()) connect();
         });
+        controlRefresh.setOnChildScrollUpCallback((parent, child) -> {
+            if (pageFlipper == null) return false;
+            android.view.View page = pageFlipper.getCurrentView();
+            return page != null && page.canScrollVertically(-1);
+        });
         tabOverview = findViewById(R.id.tabOverview);
         tabNodes = findViewById(R.id.tabNodes);
         tabAdvanced = findViewById(R.id.tabAdvanced);
@@ -163,6 +170,7 @@ public class ControlActivity extends Activity {
         purityStatus = findViewById(R.id.purityStatus);
         sitesStatus = findViewById(R.id.sitesStatus);
         sitesContainer = findViewById(R.id.sitesContainer);
+        findViewById(R.id.siteTestButton).setOnClickListener(v -> runSiteProbes());
         groupsContainer = findViewById(R.id.groupsContainer);
         purityStatus.setOnClickListener(v -> showPuritySources());
 
@@ -341,7 +349,10 @@ public class ControlActivity extends Activity {
             @Override public boolean onFling(MotionEvent e1, MotionEvent e2, float vx, float vy) {
                 if (e1 == null || e2 == null) return false;
                 float dx = e2.getX() - e1.getX();
+                float dy = e2.getY() - e1.getY();
                 if (Math.abs(dx) < 72 || Math.abs(vx) < 220) return false;
+                // Never turn a vertical pull/scroll into a page switch.
+                if (Math.abs(dx) < Math.abs(dy) * 1.5 || Math.abs(vy) > Math.abs(vx)) return false;
                 if (dx < 0) showPage(Math.min(2, currentPage + 1));
                 else showPage(Math.max(0, currentPage - 1));
                 return true;
@@ -939,6 +950,7 @@ public class ControlActivity extends Activity {
                     setBusy(false, "已切换到 " + name);
                     Toast.makeText(this, "已切换：" + name, Toast.LENGTH_SHORT).show();
                     connect();
+                    startScan();
                 });
             } catch (Exception e) {
                 main.post(() -> setBusy(false, "切换失败：" + e.getMessage()));
@@ -1351,9 +1363,18 @@ public class ControlActivity extends Activity {
                 if (bad > 0) NoticeBar.show(ControlActivity.this, "IP 纯净度有 " + bad + " 个命中，点击查看");
             });
         });
+        runSiteProbes();
+    }
+
+    private void runSiteProbes() {
+        if (!siteInFlight.compareAndSet(false, true)) return;
+        sitesStatus.setText("正在检测 GitHub / Google / YouTube / HuggingFace…");
+        sitesStatus.setTextColor(ThemeManager.muted(this));
+        sitesContainer.removeAllViews();
         diagnosticsExecutor.execute(() -> {
             java.util.List<SiteProbe.Result> sites = SiteProbe.run(diagnosticsExecutor);
             main.post(() -> {
+                siteInFlight.set(false);
                 sitesContainer.removeAllViews();
                 int ok = 0;
                 for (SiteProbe.Result r : sites) {
@@ -1362,7 +1383,7 @@ public class ControlActivity extends Activity {
                     row.setText(r.name + "   " + (r.code > 0 ? r.ms + " ms" : "失败")
                             + (r.error == null ? "" : "  " + r.error));
                     row.setTextSize(12);
-                    row.setTextColor(r.code > 0 ? ThemeManager.text(this) : Color.parseColor("#C62828"));
+                    row.setTextColor(r.code > 0 ? ThemeManager.text(this) : ThemeManager.tone(this, Color.parseColor("#C62828")));
                     row.setPadding(0, dp(5), 0, dp(5));
                     sitesContainer.addView(row);
                 }

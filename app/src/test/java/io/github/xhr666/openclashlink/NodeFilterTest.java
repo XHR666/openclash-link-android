@@ -17,7 +17,7 @@ public class NodeFilterTest {
     public void infoAndBuiltinsAreRejected() {
         assertFalse(NodeFilter.isRealNode("剩余流量：198.02 GB"));
         assertFalse(NodeFilter.isRealNode("套餐到期：2026-12-25"));
-        assertFalse(NodeFilter.isRealNode("redacted-airport.com"));
+        assertFalse(NodeFilter.isRealNode("订阅"));
         assertFalse(NodeFilter.isRealNode("DIRECT"));
         assertFalse(NodeFilter.isRealNode("REJECT"));
         assertFalse(NodeFilter.isRealNode(""));

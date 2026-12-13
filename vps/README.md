@@ -82,6 +82,42 @@ python3 merge-openclash.py --config config.yaml --nodes clash-nodes.yaml \
 Review `config.merged.yaml`, back up the live config, then replace it and restart
 OpenClash. `merge-openclash.py` writes mode 0600 and never prints credentials.
 
+### Multi-source switching
+
+Use `build-multi-source.py` when users may have **an airport only**, **a VPS
+only**, **both**, or **several airports/VPSs**. It creates:
+
+- `<source>-Select` for every source
+- `Main-Select` when there is more than one source
+- `AI-VPS-Select` only when `--ai-source` is given
+
+The user switches sources in the OpenClash/Clash UI; the final rule points at
+the selected source. Leave `Main-Select` in `select` mode; do not convert it
+to `url-test`/`fallback` if AI egress must stay fixed.
+
+```sh
+# airport only
+python3 build-multi-source.py --source airport=airport.yaml --output out.yaml
+
+# VPS only
+python3 build-multi-source.py --source vps=clash-nodes.yaml --output out.yaml
+
+# both, VPS default, AI pinned to VPS
+python3 build-multi-source.py \
+  --source airport=airport.yaml --source vps=clash-nodes.yaml \
+  --ai-source vps --default-source vps --output out.yaml
+
+# multiple sources
+python3 build-multi-source.py \
+  --source airport1=a1.yaml --source airport2=a2.yaml \
+  --source vps1=v1.yaml --source vps2=v2.yaml \
+  --default-source vps1 --ai-source vps1 --output out.yaml
+
+sh test-build-multi-source.sh
+```
+
+The output contains source credentials: keep it `0600`, never commit it.
+
 ### OpenClash / Mihomo integration
 
 1. Merge the two generated proxies into your config.

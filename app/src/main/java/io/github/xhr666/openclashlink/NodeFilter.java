@@ -5,7 +5,7 @@ package io.github.xhr666.openclashlink;
  */
 public final class NodeFilter {
     private static final String INFO_PATTERN =
-            "剩余流量|距离下次|套餐到期|到期|流量|套餐|官网|订阅|重置|redacted-airport";
+            "剩余流量|距离下次|套餐到期|到期|流量|套餐|官网|订阅|重置";
 
     private NodeFilter() {
     }

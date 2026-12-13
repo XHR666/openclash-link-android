@@ -236,6 +236,7 @@ case "$1" in
     write_int_file 0 "$MATCH_FILE"
     remove_block
     apply_device_rules
+    do_check
     log "allow until $(cat "$ALLOWED_UNTIL_FILE")"
     echo '{"ok":true,"action":"allow"}'
     ;;
@@ -248,6 +249,7 @@ case "$1" in
     write_int_file 1 "$BLOCKED_FILE"
     write_int_file 0 "$MATCH_FILE"
     apply_block
+    do_check
     log "manual block"
     echo '{"ok":true,"action":"block"}'
     ;;

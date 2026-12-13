@@ -25,7 +25,7 @@ public class NodeScanner {
     };
 
     private static final String INFO_PATTERN =
-            "剩余流量|距离下次|套餐到期|到期|流量|套餐|官网|订阅|重置|Expire|Traffic|redacted-airport";
+            "剩余流量|距离下次|套餐到期|到期|流量|套餐|官网|订阅|重置|Expire|Traffic";
 
     public static boolean isRealNode(String name) {
         return NodeFilter.isRealNode(name);

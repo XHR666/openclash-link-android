@@ -159,6 +159,14 @@ Full local check (tests, APK, signature, router state machine):
 sh scripts/check.sh
 ```
 
+### Self-hosted sing-box VPS (optional)
+
+[`vps/install-singbox.sh`](vps/install-singbox.sh) deploys Hysteria2 +
+VLESS-Reality on a fresh Debian/Ubuntu VPS, creates UFW rules and prints a
+Clash/Mihomo node file. It contains no host-specific credentials. See
+[`vps/README.md`](vps/README.md) and [`vps/clash-ai-rules.yaml`](vps/clash-ai-rules.yaml)
+for the manual AI group.
+
 ### Standalone LeakGuard
 
 The router-side guard is also published separately, without AdGuard or the
@@ -345,6 +353,13 @@ cp key.properties.example key.properties
 ```sh
 sh scripts/check.sh
 ```
+
+### 自建 sing-box VPS（可选）
+
+[`vps/install-singbox.sh`](vps/install-singbox.sh) 可在全新 Debian/Ubuntu VPS
+上部署 Hysteria2 + VLESS-Reality，生成 UFW 规则和 Clash/Mihomo 节点文件；
+不含任何具体 VPS 凭据。接入 AI 固定组见
+[`vps/README.md`](vps/README.md) 和 [`vps/clash-ai-rules.yaml`](vps/clash-ai-rules.yaml)。
 
 ### 独立 LeakGuard
 

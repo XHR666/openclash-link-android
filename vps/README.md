@@ -66,6 +66,22 @@ curl -sS --max-time 10 -x http://<router>:7890 https://ifconfig.me
 
 The response should be the VPS public IP, not the local ISP address.
 
+### Re-apply after a subscription update
+
+### Re-apply after a subscription update
+
+OpenClash regenerates the config when the subscription updates. Re-merge the
+two generated nodes and the manual AI group instead of editing the live file
+by hand:
+
+```sh
+python3 merge-openclash.py --config config.yaml --nodes clash-nodes.yaml \
+  --output config.merged.yaml
+```
+
+Review `config.merged.yaml`, back up the live config, then replace it and restart
+OpenClash. `merge-openclash.py` writes mode 0600 and never prints credentials.
+
 ### OpenClash / Mihomo integration
 
 1. Merge the two generated proxies into your config.

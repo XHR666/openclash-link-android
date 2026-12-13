@@ -10,3 +10,6 @@ app/build/
 key.properties
 dist/
 artifacts/
+
+__pycache__/
+*.pyc

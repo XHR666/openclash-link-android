@@ -70,7 +70,7 @@ def expect(cond, msg):
     print('ok:', msg)
 
 check()
-expect(status()['leak_state'] == 'OK', 'first mismatch is not yet LEAK')
+expect(status()['leak_state'] == 'MISMATCH', 'first mismatch is MISMATCH, not silent OK')
 check()
 s = status()
 expect(s['leak_state'] == 'BLOCKED', 'second mismatch blocks with GRACE=0')

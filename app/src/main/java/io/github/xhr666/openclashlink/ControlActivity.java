@@ -699,6 +699,7 @@ public class ControlActivity extends Activity {
                 String mode = initialStatus != null
                         ? initialStatus.optString("proxy_mode", configs.optString("mode", "rule"))
                         : configs.optString("mode", "rule");
+                if ("global".equals(mode)) ensureGlobalVps();
                 final JSONObject finalProxies = proxies;
                 main.post(() -> {
                     setBusy(false, "已连接  模式 " + mode);
@@ -1104,6 +1105,28 @@ public class ControlActivity extends Activity {
     }
 
 
+    /**
+     * Mihomo global mode ignores rules and uses the built-in GLOBAL selector.
+     * A persisted GLOBAL selection can still point at the old airport; pin it
+     * to the VPS group so STUN/WebRTC and all other traffic use the same exit.
+     */
+    private String ensureGlobalVps() {
+        if (clash == null || !clash.isConfigured()) return "";
+        String[] candidates = {"VPS-Select", "Main-Select", "Airport-Select"};
+        for (String group : candidates) {
+            try {
+                clash.selectProxy("GLOBAL", group);
+                String now = clash.proxyNow("GLOBAL");
+                if (group.equals(now)) {
+                    AppLog.log("global", "GLOBAL selected " + group);
+                    return "（GLOBAL: " + group + "）";
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return "";
+    }
+
     private void applyMode(String mode) {
         if (control == null || !control.isConfigured()) {
             statusText.setText("请先配置 LeakGuard 控制端（8081）");
@@ -1126,10 +1149,12 @@ public class ControlActivity extends Activity {
                     Thread.sleep(1000);
                 }
                 final boolean confirmed = ok;
+                final String globalNote = confirmed && "global".equals(mode) ? ensureGlobalVps() : "";
                 main.post(() -> {
-                    setBusy(false, confirmed ? "模式已确认：" + mode : "模式切换提交，但确认超时");
+                    setBusy(false, confirmed ? "模式已确认：" + mode + globalNote
+                            : "模式切换提交，但确认超时");
                     if (confirmed) {
-                        Toast.makeText(this, "模式已切换到 " + mode, Toast.LENGTH_SHORT).show();
+                        Toast.makeText(this, "模式已切换到 " + mode + globalNote, Toast.LENGTH_SHORT).show();
                         connect();
                     }
                 });

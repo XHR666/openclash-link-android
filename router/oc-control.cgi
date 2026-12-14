@@ -400,6 +400,28 @@ case "$action" in
       *) printf '{"ok":false,"error":"unknown key"}\n'; exit 0 ;;
     esac
     uci commit openclash
+    if [ "$key" = "proxy_mode" ] && [ "$value" = "global" ]; then
+      # GLOBAL is Mihomo's built-in selector for global mode. A persisted
+      # selection may still be an old airport node; prefer the VPS group.
+      cat >/tmp/oc-select-global.sh <<GLOBALSH
+#!/bin/sh
+for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+  if curl -s -m 3 -H "Authorization: Bearer $SECRET" "$API/configs" >/dev/null 2>&1; then break; fi
+  sleep 1
+done
+for g in VPS-Select Main-Select Airport-Select; do
+  code=\$(curl -s -m 5 -o /dev/null -w '%{http_code}' -X PUT \
+    -H "Authorization: Bearer $SECRET" -H 'Content-Type: application/json' \
+    --data "{\"name\":\"\$g\"}" "$API/proxies/GLOBAL")
+  if [ "\$code" = "200" ] || [ "\$code" = "204" ]; then
+    echo "\$g" >/tmp/oc-global-group
+    break
+  fi
+done
+GLOBALSH
+      chmod 700 /tmp/oc-select-global.sh
+      setsid /tmp/oc-select-global.sh >/tmp/oc-global-select.log 2>&1 &
+    fi
     setsid "$OC_RESTART" restart >/tmp/oc-control-restart.log 2>&1 &
     printf '{"ok":true,"restarting":true,"key":"%s","value":"%s"}\n' "$key" "$value"
     ;;

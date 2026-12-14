@@ -409,7 +409,7 @@ for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
   if curl -s -m 3 -H "Authorization: Bearer $SECRET" "$API/configs" >/dev/null 2>&1; then break; fi
   sleep 1
 done
-for g in VPS-Select Main-Select Airport-Select; do
+for g in Main-Select VPS-Select Airport-Select; do
   code=\$(curl -s -m 5 -o /dev/null -w '%{http_code}' -X PUT \
     -H "Authorization: Bearer $SECRET" -H 'Content-Type: application/json' \
     --data "{\"name\":\"\$g\"}" "$API/proxies/GLOBAL")

@@ -1,5 +1,11 @@
 # Self-hosted sing-box VPS
 
+> **No bundled VPS:** This directory contains generic deployment helpers only.
+> It does not include any user's VPS node, IP, UUID, or private key. Each user
+> must run the deployment on their own VPS and fill the resulting node into the
+> router's `VPS-Select` slot (`VPS-待填写` is only a placeholder).
+
+
 [English](#english) · [简体中文](#简体中文)
 
 A generic, parameterized deployment for a fresh Debian/Ubuntu VPS:

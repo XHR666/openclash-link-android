@@ -48,6 +48,17 @@ Main features:
 The app alone cannot pair successfully: profile validation checks both the
 OpenClash controller and the router control endpoint in `router/`.
 
+
+### VPS channel is user-supplied
+
+No VPS node, private key, UUID, or server credential is bundled with this
+project. The router ships a `VPS-Select` group containing only the placeholder
+`VPS-待填写`; replace that placeholder with your own VPS node(s) from your own
+deployment. `Main-Select` is the single switch: choose `Airport-Select` or
+`VPS-Select`, one active and the other as backup. Use rule mode; `GLOBAL` is
+not needed. The `vps/` scripts are generic deployment helpers, not a hosted
+service or a bundled node.
+
 ### Install the signed APK (end users)
 
 1. Open the [Releases](https://github.com/XHR666/openclash-link-android/releases)
@@ -395,3 +406,11 @@ https://github.com/XHR666/leakguard-openwrt
 ### 许可证
 
 MIT，见 [`LICENSE`](LICENSE)。
+
+### VPS 通道由用户自己填写
+
+本项目不内置任何 VPS 节点、私钥、UUID 或服务器凭据。路由器配置里的
+`VPS-Select` 只有一个 `VPS-待填写` 占位节点；请用你自己部署的 VPS 节点替换它。
+`Main-Select` 是唯一主开关：在 `Airport-Select` 和 `VPS-Select` 之间二选一，
+另一个作为备选。使用规则模式，不需要操作 `GLOBAL`。`vps/` 下只是通用部署脚本，
+不是托管服务，也不包含任何人的现成节点。

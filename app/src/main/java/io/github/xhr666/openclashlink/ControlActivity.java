@@ -1112,7 +1112,7 @@ public class ControlActivity extends Activity {
      */
     private String ensureGlobalVps() {
         if (clash == null || !clash.isConfigured()) return "";
-        String[] candidates = {"VPS-Select", "Main-Select", "Airport-Select"};
+        String[] candidates = {"Main-Select", "VPS-Select", "Airport-Select"};
         for (String group : candidates) {
             try {
                 clash.selectProxy("GLOBAL", group);

@@ -819,6 +819,19 @@
                             android:text="设置与日志"
                             android:textColor="#E8EEF6"
                             android:textSize="13sp" />
+
+                        <TextView
+                            android:id="@+id/vpsConfigButton"
+                            android:layout_width="match_parent"
+                            android:layout_height="46dp"
+                            android:layout_marginTop="8dp"
+                            android:background="@drawable/bg_secondary"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:text="VPS 配置（用户自填）"
+                            android:textColor="#E8EEF6"
+                            android:textSize="13sp" />
                     </LinearLayout>
                 </LinearLayout>
             </ScrollView>

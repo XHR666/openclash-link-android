@@ -605,6 +605,8 @@ public class ControlActivity extends Activity {
                 startActivity(new Intent(this, SubscriptionActivity.class)));
         findViewById(R.id.appSettingsButton).setOnClickListener(v ->
                 startActivity(new Intent(this, SettingsActivity.class)));
+        findViewById(R.id.vpsConfigButton).setOnClickListener(v ->
+                startActivity(new Intent(this, VpsConfigActivity.class)));
 
         findViewById(R.id.checkButton).setOnClickListener(v -> checkLeak());
         findViewById(R.id.allowButton).setOnClickListener(v -> controlAction("allow", "已允许继续使用"));

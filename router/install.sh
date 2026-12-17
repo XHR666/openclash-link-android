@@ -9,7 +9,9 @@ if ! command -v nft >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1; then
   echo "warning: nft/curl missing; LeakGuard needs both" >&2
 fi
 cp "$BASE/leakguard" /usr/sbin/leakguard
+cp "$BASE/vps-provider-init.sh" /usr/sbin/vps-provider-init
 chmod 0755 /usr/sbin/leakguard
+chmod 0755 /usr/sbin/vps-provider-init
 if [ ! -f /etc/leakguard.token ]; then
     head -c 32 /dev/urandom | md5sum | cut -d" " -f1 > /etc/leakguard.token
     chmod 600 /etc/leakguard.token
@@ -48,4 +50,5 @@ echo "control file: $UHTTPD_HOME/cgi-bin/oc"
 echo "control URL:  http://<router>:8081/cgi-bin/oc"
 echo "control token: /etc/leakguard.token (600)"
 echo "next (after explicit approval): /etc/init.d/leakguard start"
+echo "next (VPS channel): run /usr/sbin/vps-provider-init once if not already migrated"
 echo "uhttpd must serve $UHTTPD_HOME and expose CGI on the port used by the app."

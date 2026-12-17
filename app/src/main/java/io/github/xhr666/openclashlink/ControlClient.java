@@ -1,5 +1,7 @@
 package io.github.xhr666.openclashlink;
 
+import android.util.Base64;
+
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
@@ -64,11 +66,81 @@ public class ControlClient {
         }
         AppLog.log("control", action + " -> " + code);
         if (code < 200 || code >= 300) throw new IllegalStateException("HTTP " + code + ": " + sb);
-        JSONObject obj = new JSONObject(sb.toString());
+        return parse(action, sb.toString());
+    }
+
+    private static JSONObject parse(String action, String body) throws Exception {
+        JSONObject obj = new JSONObject(body);
         if (!obj.optBoolean("ok", false)) {
-            throw new IllegalStateException(obj.optString("error", "控制端返回错误"));
+            String error = obj.optString("error", "控制端返回错误");
+            String log = "";
+            String b64 = obj.optString("log_b64", "");
+            if (!b64.isEmpty()) {
+                try {
+                    log = new String(Base64.decode(b64, Base64.DEFAULT), StandardCharsets.UTF_8);
+                } catch (Exception ignored) {
+                }
+            }
+            throw new IllegalStateException(log.isEmpty() ? error : error + "\n" + log);
         }
         return obj;
+    }
+
+    private JSONObject post(String action, String body, int readTimeoutMs) throws Exception {
+        if (!isConfigured()) throw new IllegalStateException("LeakGuard 控制端未配置");
+        if (body == null) body = "";
+        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+        if (bytes.length > 262144) throw new IllegalArgumentException("YAML 太大（上限 256 KB）");
+        String url = baseUrl + "?t=" + URLEncoder.encode(token, "UTF-8")
+                + "&action=" + URLEncoder.encode(action, "UTF-8");
+        HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+        conn.setConnectTimeout(10000);
+        conn.setReadTimeout(readTimeoutMs);
+        conn.setRequestMethod("POST");
+        conn.setDoOutput(true);
+        conn.setRequestProperty("Accept", "application/json");
+        conn.setRequestProperty("Content-Type", "text/yaml; charset=utf-8");
+        conn.setFixedLengthStreamingMode(bytes.length);
+        try (java.io.OutputStream os = conn.getOutputStream()) {
+            os.write(bytes);
+        }
+        int code = conn.getResponseCode();
+        InputStream input = code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream();
+        StringBuilder sb = new StringBuilder();
+        if (input != null) {
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) sb.append(line).append('\n');
+            }
+        }
+        AppLog.log("control", action + " -> " + code);
+        if (code < 200 || code >= 300) throw new IllegalStateException("HTTP " + code + ": " + sb);
+        return parse(action, sb.toString());
+    }
+
+    /** Read the current user VPS provider YAML plus VPS-Select API state. */
+    public JSONObject vpsGet() throws Exception {
+        return get("vps_get");
+    }
+
+    /** Read VPS-Select API state without the YAML body. */
+    public JSONObject vpsStatus() throws Exception {
+        return get("vps_status");
+    }
+
+    /** Validate YAML with Mihomo; does not modify the router. */
+    public JSONObject vpsValidate(String yaml) throws Exception {
+        return post("vps_validate", yaml, 45000);
+    }
+
+    /** Save provider YAML, restart OpenClash, verify API; backend rolls back on failure. */
+    public JSONObject vpsSave(String yaml) throws Exception {
+        return post("vps_save", yaml, 110000);
+    }
+
+    /** Restore the previous provider backup and restart OpenClash. */
+    public JSONObject vpsRollback() throws Exception {
+        return post("vps_rollback", "", 110000);
     }
 
     public JSONObject lgGet() throws Exception {

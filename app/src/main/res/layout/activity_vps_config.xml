@@ -1,0 +1,869 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/vpsRoot"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/bg_app"
+    android:orientation="vertical">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingLeft="12dp"
+        android:paddingTop="6dp"
+        android:paddingRight="16dp"
+        android:paddingBottom="6dp">
+
+        <ImageView
+            android:id="@+id/vpsBack"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:clickable="true"
+            android:contentDescription="返回"
+            android:focusable="true"
+            android:padding="8dp"
+            android:src="@drawable/ic_back"
+            android:tint="#E8EEF6" />
+
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="4dp"
+            android:layout_weight="1"
+            android:text="VPS 配置（用户自填）"
+            android:textColor="#E8EEF6"
+            android:textSize="17sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:clipToPadding="false"
+        android:fillViewport="true">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingLeft="20dp"
+            android:paddingTop="8dp"
+            android:paddingRight="20dp"
+            android:paddingBottom="30dp">
+
+            <TextView
+                android:id="@+id/vpsStatus"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_card"
+                android:padding="12dp"
+                android:text="正在读取 VPS-Select 状态…"
+                android:textColor="#E8EEF6"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/vpsSupported"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:lineSpacingExtra="3dp"
+                android:text="支持 AmneziaWG（表单 2.0；3.x 用 YAML）、WireGuard、Hysteria2、VLESS-Reality、Trojan。保存前备份、Mihomo 校验、重启并核对 VPS-Select；失败自动回滚。"
+                android:textColor="#93A1B3"
+                android:textSize="12sp" />
+
+            <RadioGroup
+                android:id="@+id/vpsModeGroup"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:orientation="horizontal">
+
+                <RadioButton
+                    android:id="@+id/vpsModeForm"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:checked="true"
+                    android:text="协议表单"
+                    android:textColor="#E8EEF6" />
+
+                <RadioButton
+                    android:id="@+id/vpsModeYaml"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="YAML 导入/编辑"
+                    android:textColor="#E8EEF6" />
+            </RadioGroup>
+
+            <LinearLayout
+                android:id="@+id/vpsFormPanel"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical">
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="协议"
+                    android:textColor="#93A1B3"
+                    android:textSize="12sp" />
+
+                <Spinner
+                    android:id="@+id/vpsProtocol"
+                    android:layout_width="match_parent"
+                    android:layout_height="46dp"
+                    android:layout_marginTop="4dp"
+                    android:background="@drawable/bg_input"
+                    android:paddingLeft="8dp"
+                    android:paddingRight="8dp" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="节点名称（VPS-Select 中显示）"
+                    android:textColor="#93A1B3"
+                    android:textSize="12sp" />
+
+                <EditText
+                    android:id="@+id/vpsName"
+                    android:layout_width="match_parent"
+                    android:layout_height="46dp"
+                    android:layout_marginTop="4dp"
+                    android:background="@drawable/bg_input"
+                    android:hint="例如：我的日本 VPS"
+                    android:inputType="textNoSuggestions"
+                    android:paddingLeft="12dp"
+                    android:paddingRight="12dp"
+                    android:textColor="#E8EEF6"
+                    android:textColorHint="#93A1B3"
+                    android:textSize="13sp" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="服务器地址"
+                    android:textColor="#93A1B3"
+                    android:textSize="12sp" />
+
+                <EditText
+                    android:id="@+id/vpsServer"
+                    android:layout_width="match_parent"
+                    android:layout_height="46dp"
+                    android:layout_marginTop="4dp"
+                    android:background="@drawable/bg_input"
+                    android:hint="域名或 IP"
+                    android:inputType="textNoSuggestions"
+                    android:paddingLeft="12dp"
+                    android:paddingRight="12dp"
+                    android:textColor="#E8EEF6"
+                    android:textColorHint="#93A1B3"
+                    android:textSize="13sp" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="端口"
+                    android:textColor="#93A1B3"
+                    android:textSize="12sp" />
+
+                <EditText
+                    android:id="@+id/vpsPort"
+                    android:layout_width="match_parent"
+                    android:layout_height="46dp"
+                    android:layout_marginTop="4dp"
+                    android:background="@drawable/bg_input"
+                    android:hint="443 / 51820"
+                    android:inputType="number"
+                    android:paddingLeft="12dp"
+                    android:paddingRight="12dp"
+                    android:textColor="#E8EEF6"
+                    android:textColorHint="#93A1B3"
+                    android:textSize="13sp" />
+
+                <LinearLayout
+                    android:id="@+id/vpsWgBox"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="14dp"
+                        android:text="WireGuard / AmneziaWG 参数"
+                        android:textColor="#E8EEF6"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+
+                    <EditText
+                        android:id="@+id/vpsIp"
+                        android:layout_width="match_parent"
+                        android:layout_height="46dp"
+                        android:layout_marginTop="6dp"
+                        android:background="@drawable/bg_input"
+                        android:hint="本地 IP，例如 10.0.0.2/32"
+                        android:inputType="textNoSuggestions"
+                        android:paddingLeft="12dp"
+                        android:paddingRight="12dp"
+                        android:textColor="#E8EEF6"
+                        android:textColorHint="#93A1B3"
+                        android:textSize="13sp" />
+
+                    <EditText
+                        android:id="@+id/vpsPrivateKey"
+                        android:layout_width="match_parent"
+                        android:layout_height="46dp"
+                        android:layout_marginTop="6dp"
+                        android:background="@drawable/bg_input"
+                        android:hint="客户端私钥（private-key）"
+                        android:inputType="textNoSuggestions"
+                        android:paddingLeft="12dp"
+                        android:paddingRight="12dp"
+                        android:textColor="#E8EEF6"
+                        android:textColorHint="#93A1B3"
+                        android:textSize="13sp" />
+
+                    <EditText
+                        android:id="@+id/vpsPublicKey"
+                        android:layout_width="match_parent"
+                        android:layout_height="46dp"
+                        android:layout_marginTop="6dp"
+                        android:background="@drawable/bg_input"
+                        android:hint="服务端公钥（public-key）"
+                        android:inputType="textNoSuggestions"
+                        android:paddingLeft="12dp"
+                        android:paddingRight="12dp"
+                        android:textColor="#E8EEF6"
+                        android:textColorHint="#93A1B3"
+                        android:textSize="13sp" />
+
+                    <EditText
+                        android:id="@+id/vpsPresharedKey"
+                        android:layout_width="match_parent"
+                        android:layout_height="46dp"
+                        android:layout_marginTop="6dp"
+                        android:background="@drawable/bg_input"
+                        android:hint="预共享密钥（可选）"
+                        android:inputType="textNoSuggestions"
+                        android:paddingLeft="12dp"
+                        android:paddingRight="12dp"
+                        android:textColor="#E8EEF6"
+                        android:textColorHint="#93A1B3"
+                        android:textSize="13sp" />
+
+                    <EditText
+                        android:id="@+id/vpsMtu"
+                        android:layout_width="match_parent"
+                        android:layout_height="46dp"
+                        android:layout_marginTop="6dp"
+                        android:background="@drawable/bg_input"
+                        android:hint="MTU（默认 1280）"
+                        android:inputType="number"
+                        android:paddingLeft="12dp"
+                        android:paddingRight="12dp"
+                        android:textColor="#E8EEF6"
+                        android:textColorHint="#93A1B3"
+                        android:textSize="13sp" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/vpsAwgBox"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:text="AmneziaWG 混淆参数（须与服务端一致）"
+                        android:textColor="#93A1B3"
+                        android:textSize="12sp" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal">
+
+                        <EditText
+                            android:id="@+id/vpsJc"
+                            android:layout_width="0dp"
+                            android:layout_height="46dp"
+                            android:layout_marginTop="6dp"
+                            android:layout_marginEnd="4dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_input"
+                            android:hint="jc（默认 4）"
+                            android:inputType="number"
+                            android:paddingLeft="10dp"
+                            android:paddingRight="10dp"
+                            android:textColor="#E8EEF6"
+                            android:textColorHint="#93A1B3"
+                            android:textSize="12sp" />
+
+                        <EditText
+                            android:id="@+id/vpsJmin"
+                            android:layout_width="0dp"
+                            android:layout_height="46dp"
+                            android:layout_marginTop="6dp"
+                            android:layout_marginStart="4dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_input"
+                            android:hint="jmin（默认 40）"
+                            android:inputType="number"
+                            android:paddingLeft="10dp"
+                            android:paddingRight="10dp"
+                            android:textColor="#E8EEF6"
+                            android:textColorHint="#93A1B3"
+                            android:textSize="12sp" />
+
+                        <EditText
+                            android:id="@+id/vpsJmax"
+                            android:layout_width="0dp"
+                            android:layout_height="46dp"
+                            android:layout_marginTop="6dp"
+                            android:layout_marginStart="4dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_input"
+                            android:hint="jmax（默认 70）"
+                            android:inputType="number"
+                            android:paddingLeft="10dp"
+                            android:paddingRight="10dp"
+                            android:textColor="#E8EEF6"
+                            android:textColorHint="#93A1B3"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal">
+
+                        <EditText
+                            android:id="@+id/vpsS1"
+                            android:layout_width="0dp"
+                            android:layout_height="46dp"
+                            android:layout_marginTop="6dp"
+                            android:layout_marginEnd="4dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_input"
+                            android:hint="s1"
+                            android:inputType="number"
+                            android:paddingLeft="10dp"
+                            android:paddingRight="10dp"
+                            android:textColor="#E8EEF6"
+                            android:textColorHint="#93A1B3"
+                            android:textSize="12sp" />
+
+                        <EditText
+                            android:id="@+id/vpsS2"
+                            android:layout_width="0dp"
+                            android:layout_height="46dp"
+                            android:layout_marginTop="6dp"
+                            android:layout_marginStart="4dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_input"
+                            android:hint="s2"
+                            android:inputType="number"
+                            android:paddingLeft="10dp"
+                            android:paddingRight="10dp"
+                            android:textColor="#E8EEF6"
+                            android:textColorHint="#93A1B3"
+                            android:textSize="12sp" />
+
+                        <EditText
+                            android:id="@+id/vpsS3"
+                            android:layout_width="0dp"
+                            android:layout_height="46dp"
+                            android:layout_marginTop="6dp"
+                            android:layout_marginStart="4dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_input"
+                            android:hint="s3"
+                            android:inputType="number"
+                            android:paddingLeft="10dp"
+                            android:paddingRight="10dp"
+                            android:textColor="#E8EEF6"
+                            android:textColorHint="#93A1B3"
+                            android:textSize="12sp" />
+
+                        <EditText
+                            android:id="@+id/vpsS4"
+                            android:layout_width="0dp"
+                            android:layout_height="46dp"
+                            android:layout_marginTop="6dp"
+                            android:layout_marginStart="4dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_input"
+                            android:hint="s4"
+                            android:inputType="number"
+                            android:paddingLeft="10dp"
+                            android:paddingRight="10dp"
+                            android:textColor="#E8EEF6"
+                            android:textColorHint="#93A1B3"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal">
+
+                        <EditText
+                            android:id="@+id/vpsH1"
+                            android:layout_width="0dp"
+                            android:layout_height="46dp"
+                            android:layout_marginTop="6dp"
+                            android:layout_marginEnd="4dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_input"
+                            android:hint="h1"
+                            android:inputType="number"
+                            android:paddingLeft="10dp"
+                            android:paddingRight="10dp"
+                            android:textColor="#E8EEF6"
+                            android:textColorHint="#93A1B3"
+                            android:textSize="12sp" />
+
+                        <EditText
+                            android:id="@+id/vpsH2"
+                            android:layout_width="0dp"
+                            android:layout_height="46dp"
+                            android:layout_marginTop="6dp"
+                            android:layout_marginStart="4dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_input"
+                            android:hint="h2"
+                            android:inputType="number"
+                            android:paddingLeft="10dp"
+                            android:paddingRight="10dp"
+                            android:textColor="#E8EEF6"
+                            android:textColorHint="#93A1B3"
+                            android:textSize="12sp" />
+
+                        <EditText
+                            android:id="@+id/vpsH3"
+                            android:layout_width="0dp"
+                            android:layout_height="46dp"
+                            android:layout_marginTop="6dp"
+                            android:layout_marginStart="4dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_input"
+                            android:hint="h3"
+                            android:inputType="number"
+                            android:paddingLeft="10dp"
+                            android:paddingRight="10dp"
+                            android:textColor="#E8EEF6"
+                            android:textColorHint="#93A1B3"
+                            android:textSize="12sp" />
+
+                        <EditText
+                            android:id="@+id/vpsH4"
+                            android:layout_width="0dp"
+                            android:layout_height="46dp"
+                            android:layout_marginTop="6dp"
+                            android:layout_marginStart="4dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_input"
+                            android:hint="h4"
+                            android:inputType="number"
+                            android:paddingLeft="10dp"
+                            android:paddingRight="10dp"
+                            android:textColor="#E8EEF6"
+                            android:textColorHint="#93A1B3"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+
+                    <EditText
+                        android:id="@+id/vpsI1"
+                        android:layout_width="match_parent"
+                        android:layout_height="46dp"
+                        android:layout_marginTop="6dp"
+                        android:background="@drawable/bg_input"
+                        android:hint="i1（可选，例如 &lt;b 0x...&gt;）"
+                        android:inputType="textNoSuggestions"
+                        android:paddingLeft="12dp"
+                        android:paddingRight="12dp"
+                        android:textColor="#E8EEF6"
+                        android:textColorHint="#93A1B3"
+                        android:textSize="12sp" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/vpsHy2Box"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="14dp"
+                        android:text="Hysteria2 参数"
+                        android:textColor="#E8EEF6"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+
+                    <EditText
+                        android:id="@+id/vpsHy2Password"
+                        android:layout_width="match_parent"
+                        android:layout_height="46dp"
+                        android:layout_marginTop="6dp"
+                        android:background="@drawable/bg_input"
+                        android:hint="认证密码"
+                        android:inputType="textNoSuggestions"
+                        android:paddingLeft="12dp"
+                        android:paddingRight="12dp"
+                        android:textColor="#E8EEF6"
+                        android:textColorHint="#93A1B3"
+                        android:textSize="13sp" />
+
+                    <EditText
+                        android:id="@+id/vpsHy2Sni"
+                        android:layout_width="match_parent"
+                        android:layout_height="46dp"
+                        android:layout_marginTop="6dp"
+                        android:background="@drawable/bg_input"
+                        android:hint="SNI（可选）"
+                        android:inputType="textNoSuggestions"
+                        android:paddingLeft="12dp"
+                        android:paddingRight="12dp"
+                        android:textColor="#E8EEF6"
+                        android:textColorHint="#93A1B3"
+                        android:textSize="13sp" />
+
+                    <CheckBox
+                        android:id="@+id/vpsHy2Skip"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="跳过证书校验（skip-cert-verify）"
+                        android:textColor="#E8EEF6"
+                        android:textSize="12sp" />
+
+                    <CheckBox
+                        android:id="@+id/vpsHy2Udp"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:checked="true"
+                        android:text="启用 UDP"
+                        android:textColor="#E8EEF6"
+                        android:textSize="12sp" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/vpsVlessBox"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="14dp"
+                        android:text="VLESS-Reality 参数"
+                        android:textColor="#E8EEF6"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+
+                    <EditText
+                        android:id="@+id/vpsVlessUuid"
+                        android:layout_width="match_parent"
+                        android:layout_height="46dp"
+                        android:layout_marginTop="6dp"
+                        android:background="@drawable/bg_input"
+                        android:hint="UUID"
+                        android:inputType="textNoSuggestions"
+                        android:paddingLeft="12dp"
+                        android:paddingRight="12dp"
+                        android:textColor="#E8EEF6"
+                        android:textColorHint="#93A1B3"
+                        android:textSize="13sp" />
+
+                    <EditText
+                        android:id="@+id/vpsVlessFlow"
+                        android:layout_width="match_parent"
+                        android:layout_height="46dp"
+                        android:layout_marginTop="6dp"
+                        android:background="@drawable/bg_input"
+                        android:hint="flow（默认 xtls-rprx-vision）"
+                        android:inputType="textNoSuggestions"
+                        android:paddingLeft="12dp"
+                        android:paddingRight="12dp"
+                        android:textColor="#E8EEF6"
+                        android:textColorHint="#93A1B3"
+                        android:textSize="13sp" />
+
+                    <EditText
+                        android:id="@+id/vpsVlessServername"
+                        android:layout_width="match_parent"
+                        android:layout_height="46dp"
+                        android:layout_marginTop="6dp"
+                        android:background="@drawable/bg_input"
+                        android:hint="Reality SNI / servername"
+                        android:inputType="textNoSuggestions"
+                        android:paddingLeft="12dp"
+                        android:paddingRight="12dp"
+                        android:textColor="#E8EEF6"
+                        android:textColorHint="#93A1B3"
+                        android:textSize="13sp" />
+
+                    <EditText
+                        android:id="@+id/vpsVlessPublicKey"
+                        android:layout_width="match_parent"
+                        android:layout_height="46dp"
+                        android:layout_marginTop="6dp"
+                        android:background="@drawable/bg_input"
+                        android:hint="Reality 公钥（public-key）"
+                        android:inputType="textNoSuggestions"
+                        android:paddingLeft="12dp"
+                        android:paddingRight="12dp"
+                        android:textColor="#E8EEF6"
+                        android:textColorHint="#93A1B3"
+                        android:textSize="13sp" />
+
+                    <EditText
+                        android:id="@+id/vpsVlessShortId"
+                        android:layout_width="match_parent"
+                        android:layout_height="46dp"
+                        android:layout_marginTop="6dp"
+                        android:background="@drawable/bg_input"
+                        android:hint="short-id（可选）"
+                        android:inputType="textNoSuggestions"
+                        android:paddingLeft="12dp"
+                        android:paddingRight="12dp"
+                        android:textColor="#E8EEF6"
+                        android:textColorHint="#93A1B3"
+                        android:textSize="13sp" />
+
+                    <EditText
+                        android:id="@+id/vpsVlessFingerprint"
+                        android:layout_width="match_parent"
+                        android:layout_height="46dp"
+                        android:layout_marginTop="6dp"
+                        android:background="@drawable/bg_input"
+                        android:hint="client-fingerprint（默认 chrome）"
+                        android:inputType="textNoSuggestions"
+                        android:paddingLeft="12dp"
+                        android:paddingRight="12dp"
+                        android:textColor="#E8EEF6"
+                        android:textColorHint="#93A1B3"
+                        android:textSize="13sp" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/vpsTrojanBox"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="14dp"
+                        android:text="Trojan 参数"
+                        android:textColor="#E8EEF6"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+
+                    <EditText
+                        android:id="@+id/vpsTrojanPassword"
+                        android:layout_width="match_parent"
+                        android:layout_height="46dp"
+                        android:layout_marginTop="6dp"
+                        android:background="@drawable/bg_input"
+                        android:hint="Trojan 密码"
+                        android:inputType="textNoSuggestions"
+                        android:paddingLeft="12dp"
+                        android:paddingRight="12dp"
+                        android:textColor="#E8EEF6"
+                        android:textColorHint="#93A1B3"
+                        android:textSize="13sp" />
+
+                    <EditText
+                        android:id="@+id/vpsTrojanSni"
+                        android:layout_width="match_parent"
+                        android:layout_height="46dp"
+                        android:layout_marginTop="6dp"
+                        android:background="@drawable/bg_input"
+                        android:hint="SNI（可选）"
+                        android:inputType="textNoSuggestions"
+                        android:paddingLeft="12dp"
+                        android:paddingRight="12dp"
+                        android:textColor="#E8EEF6"
+                        android:textColorHint="#93A1B3"
+                        android:textSize="13sp" />
+
+                    <CheckBox
+                        android:id="@+id/vpsTrojanSkip"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="跳过证书校验（skip-cert-verify）"
+                        android:textColor="#E8EEF6"
+                        android:textSize="12sp" />
+
+                    <CheckBox
+                        android:id="@+id/vpsTrojanUdp"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:checked="true"
+                        android:text="启用 UDP"
+                        android:textColor="#E8EEF6"
+                        android:textSize="12sp" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/vpsYamlPanel"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:visibility="gone">
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:lineSpacingExtra="2dp"
+                    android:text="粘贴节点 YAML（proxies 列表 / 裸列表 / 完整配置均可，多节点会全部载入 VPS-Select）。特殊字符请保留 YAML 引号；保存前会校验。"
+                    android:textColor="#93A1B3"
+                    android:textSize="12sp" />
+
+                <EditText
+                    android:id="@+id/vpsYaml"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:background="@drawable/bg_input"
+                    android:fontFamily="monospace"
+                    android:gravity="top|start"
+                    android:hint="proxies:\n  - name: ...\n    type: hysteria2\n    ..."
+                    android:inputType="textMultiLine|textNoSuggestions"
+                    android:minLines="10"
+                    android:padding="12dp"
+                    android:textColor="#E8EEF6"
+                    android:textColorHint="#93A1B3"
+                    android:textSize="12sp" />
+
+                <TextView
+                    android:id="@+id/vpsImport"
+                    android:layout_width="match_parent"
+                    android:layout_height="44dp"
+                    android:layout_marginTop="6dp"
+                    android:background="@drawable/bg_secondary"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:text="从文件导入 YAML"
+                    android:textColor="#E8EEF6"
+                    android:textSize="13sp" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/vpsLoad"
+                android:layout_width="match_parent"
+                android:layout_height="46dp"
+                android:layout_marginTop="14dp"
+                android:background="@drawable/bg_secondary"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:text="读取当前 VPS 配置"
+                android:textColor="#E8EEF6"
+                android:textSize="13sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/vpsValidate"
+                    android:layout_width="0dp"
+                    android:layout_height="46dp"
+                    android:layout_marginEnd="4dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_secondary"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:text="校验"
+                    android:textColor="#E8EEF6"
+                    android:textSize="13sp" />
+
+                <TextView
+                    android:id="@+id/vpsRefresh"
+                    android:layout_width="0dp"
+                    android:layout_height="46dp"
+                    android:layout_marginStart="4dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_secondary"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:text="刷新状态"
+                    android:textColor="#E8EEF6"
+                    android:textSize="13sp" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/vpsSave"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/bg_primary"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:text="保存到路由器 VPS-Select"
+                android:textColor="#FFFFFF"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/vpsRollback"
+                android:layout_width="match_parent"
+                android:layout_height="46dp"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/bg_secondary"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:text="回滚到上一个备份"
+                android:textColor="#E8EEF6"
+                android:textSize="13sp" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:text="操作日志"
+                android:textColor="#93A1B3"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/vpsLog"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:background="@drawable/bg_card"
+                android:fontFamily="monospace"
+                android:padding="10dp"
+                android:text=""
+                android:textColor="#B8C6D9"
+                android:textIsSelectable="true"
+                android:textSize="11sp" />
+        </LinearLayout>
+    </ScrollView>
+</LinearLayout>

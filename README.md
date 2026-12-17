@@ -52,12 +52,27 @@ OpenClash controller and the router control endpoint in `router/`.
 ### VPS channel is user-supplied
 
 No VPS node, private key, UUID, or server credential is bundled with this
-project. The router ships a `VPS-Select` group containing only the placeholder
-`VPS-待填写`; replace that placeholder with your own VPS node(s) from your own
-deployment. `Main-Select` is the single switch: choose `Airport-Select` or
-`VPS-Select`, one active and the other as backup. Use rule mode; `GLOBAL` is
-not needed. The `vps/` scripts are generic deployment helpers, not a hosted
-service or a bundled node.
+project. Open **高级 → VPS 配置（用户自填）** in the app to add your own nodes:
+
+- Paste/import node YAML (a `proxies:` list, a bare list, or a full config whose
+  `proxies` section is extracted; multiple nodes are supported);
+- Or use the protocol form: **AmneziaWG** (2.0 form; 3.x via YAML), **WireGuard**,
+  **Hysteria2**, **VLESS-Reality**, and **Trojan**;
+- **校验** validates with Mihomo without changing the router; **保存** backs up,
+  validates, restarts OpenClash, and verifies `VPS-Select` via the API; a failed
+  restart/API check automatically rolls the provider back; **回滚** restores the
+  previous provider backup. Logs come from the router response.
+
+The router stores user nodes in the proxy-provider file
+`/etc/openclash/vps-nodes.yaml`; OpenClash rewrites the runtime path to
+`/etc/openclash/proxy_provider/vps-nodes.yaml`, and the backend mirrors both.
+`VPS-Select` uses the `vps-provider`; the initial file contains only the
+placeholder `VPS-待填写`. `Main-Select` remains `Airport-Select` /
+`VPS-Select`; `Airport-Select` and all rules/DNS are untouched. Use rule mode;
+`GLOBAL` is not needed. Existing routers must be migrated once with
+`router/vps-provider-init.sh` (the source `config.yaml` must contain
+`proxy-providers.vps-provider` and `VPS-Select` must `use` it). The `vps/`
+scripts are generic deployment helpers, not a hosted service or a bundled node.
 
 ### Install the signed APK (end users)
 
@@ -409,8 +424,17 @@ MIT，见 [`LICENSE`](LICENSE)。
 
 ### VPS 通道由用户自己填写
 
-本项目不内置任何 VPS 节点、私钥、UUID 或服务器凭据。路由器配置里的
-`VPS-Select` 只有一个 `VPS-待填写` 占位节点；请用你自己部署的 VPS 节点替换它。
-`Main-Select` 是唯一主开关：在 `Airport-Select` 和 `VPS-Select` 之间二选一，
-另一个作为备选。使用规则模式，不需要操作 `GLOBAL`。`vps/` 下只是通用部署脚本，
-不是托管服务，也不包含任何人的现成节点。
+本项目不内置任何 VPS 节点、私钥、UUID 或服务器凭据。在 App 的
+**高级 → VPS 配置（用户自填）** 中可以：
+
+- 粘贴/导入节点 YAML（`proxies:` 列表、裸列表，或完整配置中提取 `proxies`；支持多节点）；
+- 或用协议表单：**AmneziaWG**（表单 2.0；3.x 用 YAML）、**WireGuard**、**Hysteria2**、**VLESS-Reality**、**Trojan**；
+- **校验** 用 Mihomo 校验，不改路由器；**保存** 会备份、校验、重启 OpenClash，并通过 API 核对 `VPS-Select`；重启/API 校验失败自动回滚；**回滚** 恢复上一个 provider 备份；日志来自路由器真实响应。
+
+用户节点存放在 provider 文件 `/etc/openclash/vps-nodes.yaml`；OpenClash 运行时会把路径改写成
+`/etc/openclash/proxy_provider/vps-nodes.yaml`，后端会同时同步两份。
+`VPS-Select` 使用 `vps-provider`；初始 provider 只有 `VPS-待填写` 占位。
+`Main-Select` 仍是 `Airport-Select` / `VPS-Select`；`Airport-Select`、规则和 DNS 不动。
+使用规则模式，不需要操作 `GLOBAL`。已有路由器需先运行一次
+`router/vps-provider-init.sh` 完成迁移（源 `config.yaml` 要有 `proxy-providers.vps-provider`，
+且 `VPS-Select` 使用它）。`vps/` 下只是通用部署脚本，不是托管服务，也不包含任何人的现成节点。

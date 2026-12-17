@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.0.1-beta14 — user-supplied VPS configuration
+
+- Native **VPS 配置（用户自填）** page (高级 menu) with protocol form and YAML
+  import/edit modes.
+- Protocol form: AmneziaWG 2.0, WireGuard, Hysteria2, VLESS-Reality, Trojan;
+  dynamic fields and client-side required-field validation.
+- YAML: paste or import a `proxies:` list, bare node list, or full config whose
+  `proxies` section is extracted; multi-node support.
+- Router backend actions `vps_get` / `vps_status` / `vps_validate` / `vps_save` /
+  `vps_rollback`: provider backup, Mihomo validation, OpenClash restart,
+  `VPS-Select` API verification, automatic rollback on restart/API failure.
+- `VPS-Select` now uses Mihomo `proxy-providers.vps-provider` at
+  `/etc/openclash/vps-nodes.yaml` (runtime mirrored to
+  `/etc/openclash/proxy_provider/vps-nodes.yaml`); initial placeholder
+  `VPS-待填写` retained. `Main-Select`, `Airport-Select`, rules and DNS unchanged.
+- `router/vps-provider-init.sh` one-time migration; `router/install.sh` installs it.
+- Unit tests for the protocol-to-YAML mapping.
 ## 2.0.0 — safety, diagnostics and three-page control
 
 - Three-page swipe control: overview, nodes, advanced.

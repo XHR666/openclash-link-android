@@ -16,8 +16,8 @@ android {
         applicationId "io.github.xhr666.openclashlink"
         minSdk 26
         targetSdk 35
-        versionCode 29
-        versionName "2.0.1-beta13"
+        versionCode 30
+        versionName "2.0.1-beta14"
     }
 
     signingConfigs {

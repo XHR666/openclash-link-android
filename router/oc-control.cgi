@@ -8,6 +8,11 @@ DIRECT_DIR=/tmp/oc-direct
 ADGUARD_INIT=${ADGUARD_INIT:-/etc/init.d/adguardhome}
 LEAKGUARD_BIN=${LEAKGUARD_BIN:-/usr/sbin/leakguard}
 OC_RESTART=${OC_RESTART:-/etc/init.d/openclash}
+VPS_CANON_FILE=${VPS_PROVIDER_CANON_FILE:-/etc/openclash/vps-nodes.yaml}
+VPS_RUNTIME_FILE=${VPS_PROVIDER_RUNTIME_FILE:-/etc/openclash/proxy_provider/vps-nodes.yaml}
+VPS_BACKUP_FILE=${VPS_PROVIDER_BACKUP_FILE:-/etc/openclash/vps-nodes.yaml.bak}
+VPS_CORE=${CLASH_CORE:-/etc/openclash/core/clash_meta}
+VPS_MAX_BODY=262144
 TOKEN=$(cat "$TOKEN_FILE" 2>/dev/null || true)
 SECRET=$(sed -n 's/^secret:[[:space:]]*//p' "$OC_CFG_FALLBACK" 2>/dev/null | head -1)
 API=${CLASH_API:-http://127.0.0.1:9090}
@@ -85,6 +90,140 @@ direct_dns_off() {
         rm -f "$DIRECT_DIR/adguardhome.yaml.bak"
         "$ADGUARD_INIT" restart >/dev/null 2>&1 || true
     fi
+}
+
+
+# ---- User-supplied VPS provider helpers ----
+vps_cfg() {
+  local c
+  c=$(uci_get openclash.config.config_path)
+  if [ -n "$c" ] && [ -f "$c" ]; then printf '%s' "$c"; else printf '%s' "/etc/openclash/config/config.yaml"; fi
+}
+vps_b64() { printf '%s' "$1" | base64 | tr -d '\n'; }
+vps_logs() {
+  cat /tmp/oc-vps-validate.log /tmp/oc-vps-restart.log 2>/dev/null | tail -40
+}
+vps_fail() {
+  printf '{"ok":false,"error":"%s","log_b64":"%s"}\n' "$1" "$(vps_b64 "$(vps_logs)")"
+}
+vps_write_placeholder() {
+  cat <<'VPS_PLACEHOLDER_EOF'
+# OpenClash Link user-supplied VPS nodes provider.
+# No real credentials are bundled. Replace this placeholder with your own nodes.
+proxies:
+  - name: VPS-待填写
+    type: socks5
+    server: 127.0.0.1
+    port: 1080
+    udp: false
+VPS_PLACEHOLDER_EOF
+}
+vps_ensure() {
+  mkdir -p "$(dirname "$VPS_RUNTIME_FILE")" 2>/dev/null || true
+  if [ ! -f "$VPS_CANON_FILE" ] && [ ! -f "$VPS_RUNTIME_FILE" ]; then vps_write_placeholder > "$VPS_CANON_FILE"; fi
+  if [ ! -f "$VPS_CANON_FILE" ] && [ -f "$VPS_RUNTIME_FILE" ]; then cp "$VPS_RUNTIME_FILE" "$VPS_CANON_FILE"; fi
+  if [ ! -f "$VPS_RUNTIME_FILE" ] && [ -f "$VPS_CANON_FILE" ]; then cp "$VPS_CANON_FILE" "$VPS_RUNTIME_FILE"; fi
+  chmod 600 "$VPS_CANON_FILE" "$VPS_RUNTIME_FILE" 2>/dev/null || true
+}
+vps_config_migrated() {
+  local cfg
+  cfg=$(vps_cfg)
+  [ -f "$cfg" ] || return 1
+  grep -q '^proxy-providers:' "$cfg" || return 1
+  grep -q '^  vps-provider:' "$cfg" || return 1
+  grep -A8 'name: VPS-Select' "$cfg" | grep -q 'vps-provider' || return 1
+  return 0
+}
+vps_read_body() {
+  local len tmp actual
+  len=${CONTENT_LENGTH:-0}
+  case "$len" in ''|*[!0-9]*) len=0;; esac
+  [ "$len" -gt 0 ] && [ "$len" -le "$VPS_MAX_BODY" ] || return 1
+  tmp=$(mktemp /tmp/oc-vps-body.XXXXXX) || return 1
+  dd if=/dev/stdin of="$tmp" bs=4096 count=$(( (len + 4095) / 4096 )) 2>/dev/null || true
+  actual=$(wc -c < "$tmp" | tr -d ' ')
+  if [ "$actual" -le 0 ]; then rm -f "$tmp"; return 1; fi
+  printf '%s' "$tmp"
+}
+vps_normalize() {
+  local in out
+  in=$1; out=$2
+  tr -d '\r' < "$in" > "$in.crlf" || return 1
+  if grep -qE '^proxies:[[:space:]]*$' "$in.crlf"; then
+    awk 'BEGIN{inside=0} /^proxies:[[:space:]]*$/ {inside=1; print; next} inside { if ($0 ~ /^[^[:space:]#-]/) {exit} print }' "$in.crlf" > "$out" || return 1
+  elif grep -qE '^[[:space:]]*-[[:space:]]+name:[[:space:]]*' "$in.crlf"; then
+    { echo 'proxies:'; sed 's/^/  /' "$in.crlf"; } > "$out" || return 1
+  else
+    return 1
+  fi
+  grep -qE '^[[:space:]]*-[[:space:]]+name:[[:space:]]*' "$out" || return 1
+  return 0
+}
+vps_validate_provider() {
+  local provider cfg tmpprov tmpcfg rc
+  : > /tmp/oc-vps-validate.log
+  provider=$1
+  cfg=$(vps_cfg)
+  [ -f "$cfg" ] || return 1
+  tmpprov=/etc/openclash/.vps-validate.$$.yaml
+  tmpcfg=/tmp/oc-vps-cfg.$$.yaml
+  cp "$provider" "$tmpprov" || return 1
+  # Validate proxy definitions directly. Mihomo -t does not fully validate
+  # proxy-provider node types, so wrap the provider's proxies in a minimal config.
+  {
+    echo 'mode: rule'
+    echo 'log-level: warning'
+    cat "$provider"
+    echo 'rules:'
+    echo '  - MATCH,DIRECT'
+  } > "$tmpcfg" || { rm -f "$tmpcfg" "$tmpprov"; return 1; }
+  "$VPS_CORE" -t -f "$tmpcfg" -d /etc/openclash > /tmp/oc-vps-validate.log 2>&1
+  rc=$?
+  rm -f "$tmpcfg" "$tmpprov"
+  return $rc
+}
+vps_api() { curl -s -m 5 -H "Authorization: Bearer $SECRET" "$API$1" 2>/dev/null; }
+vps_read_state() {
+  local raw all now
+  raw=$(vps_api /proxies/VPS-Select)
+  all=$(printf '%s' "$raw" | jsonfilter -e '@.all' 2>/dev/null)
+  now=$(printf '%s' "$raw" | jsonfilter -e '@.now' 2>/dev/null)
+  case "$all" in \[*\]) ;; *) all="[]";; esac
+  VPS_ALL="$all"
+  VPS_NOW="$now"
+  [ -n "$now" ] || return 1
+  [ "$all" != "[]" ] || return 1
+  return 0
+}
+vps_verify() {
+  local expected i
+  expected=$1
+  i=0
+  while [ "$i" -lt 45 ]; do
+    if vps_read_state; then
+      if [ "$expected" = "1" ]; then
+        printf '%s' "$VPS_ALL" | grep -q 'VPS-待填写' && return 0
+      else
+        printf '%s' "$VPS_ALL" | grep -q 'VPS-待填写' || return 0
+      fi
+    fi
+    sleep 1
+    i=$((i+1))
+  done
+  return 1
+}
+vps_placeholder_flag() {
+  if grep -q 'VPS-待填写' "$VPS_RUNTIME_FILE" 2>/dev/null; then printf 'true'; else printf 'false'; fi
+}
+vps_ok_json() {
+  local log
+  log=$(vps_logs)
+  printf '{"ok":true,"all":%s,"now_b64":"%s","placeholder":%s,"log_b64":"%s"}\n' \
+    "${VPS_ALL:-[]}" "$(vps_b64 "${VPS_NOW:-}")" "$(vps_placeholder_flag)" "$(vps_b64 "$log")"
+}
+vps_restart() {
+  : > /tmp/oc-vps-validate.log
+  "$OC_RESTART" restart >/tmp/oc-vps-restart.log 2>&1
 }
 
 case "$action" in
@@ -373,6 +512,74 @@ case "$action" in
     fi
     setsid "$OC_RESTART" restart >/tmp/oc-control-config-restart.log 2>&1 &
     printf '{"ok":true,"name":"%s","path":"%s","restarting":true}\n' "$name" "$target"
+    ;;
+  vps_get)
+    vps_ensure
+    vps_config_migrated || { vps_fail "VPS provider 未初始化（配置缺少 vps-provider）"; exit 0; }
+    vps_read_state || { vps_fail "VPS-Select 不可用或没有节点"; exit 0; }
+    yaml_b64=$(base64 "$VPS_RUNTIME_FILE" | tr -d '\n')
+    log=$(vps_logs)
+    printf '{"ok":true,"yaml_b64":"%s","all":%s,"now_b64":"%s","placeholder":%s,"log_b64":"%s"}\n' \
+      "$yaml_b64" "$VPS_ALL" "$(vps_b64 "$VPS_NOW")" "$(vps_placeholder_flag)" "$(vps_b64 "$log")"
+    ;;
+  vps_status)
+    vps_ensure
+    vps_config_migrated || { vps_fail "VPS provider 未初始化（配置缺少 vps-provider）"; exit 0; }
+    vps_read_state || { vps_fail "VPS-Select 不可用或没有节点"; exit 0; }
+    log=$(vps_logs)
+    printf '{"ok":true,"all":%s,"now_b64":"%s","placeholder":%s,"log_b64":"%s"}\n' \
+      "$VPS_ALL" "$(vps_b64 "$VPS_NOW")" "$(vps_placeholder_flag)" "$(vps_b64 "$log")"
+    ;;
+  vps_validate)
+    vps_ensure
+    vps_config_migrated || { vps_fail "VPS provider 未初始化（配置缺少 vps-provider）"; exit 0; }
+    body=$(vps_read_body) || { vps_fail "请求体为空或过大"; exit 0; }
+    norm=/tmp/oc-vps-norm.$$.yaml
+    if ! vps_normalize "$body" "$norm"; then rm -f "$body" "$norm"; vps_fail "YAML 无法解析为 proxies 列表"; exit 0; fi
+    if vps_validate_provider "$norm"; then
+      log=$(vps_logs); ph=0; grep -q 'VPS-待填写' "$norm" && ph=1
+      rm -f "$body" "$norm"
+      printf '{"ok":true,"placeholder":%s,"log_b64":"%s"}\n' "$([ "$ph" = 1 ] && echo true || echo false)" "$(vps_b64 "$log")"
+    else
+      rm -f "$body" "$norm"; vps_fail "Mihomo 校验失败"; exit 0
+    fi
+    ;;
+  vps_save)
+    vps_ensure
+    vps_config_migrated || { vps_fail "VPS provider 未初始化（配置缺少 vps-provider）"; exit 0; }
+    body=$(vps_read_body) || { vps_fail "请求体为空或过大"; exit 0; }
+    norm=/tmp/oc-vps-norm.$$.yaml
+    if ! vps_normalize "$body" "$norm"; then rm -f "$body" "$norm"; vps_fail "YAML 无法解析为 proxies 列表"; exit 0; fi
+    if ! vps_validate_provider "$norm"; then rm -f "$body" "$norm"; vps_fail "Mihomo 校验失败"; exit 0; fi
+    cp "$VPS_RUNTIME_FILE" "$VPS_BACKUP_FILE" || { rm -f "$body" "$norm"; vps_fail "备份 VPS provider 失败"; exit 0; }
+    cp "$norm" "$VPS_RUNTIME_FILE" || { rm -f "$body" "$norm"; vps_fail "写入 VPS provider 失败"; exit 0; }
+    cp "$norm" "$VPS_CANON_FILE" || true
+    chmod 600 "$VPS_RUNTIME_FILE" "$VPS_CANON_FILE" 2>/dev/null || true
+    expected=0; grep -q 'VPS-待填写' "$norm" && expected=1
+    rm -f "$body" "$norm"
+    vps_restart
+    if vps_verify "$expected"; then
+      vps_ok_json
+    else
+      cp "$VPS_BACKUP_FILE" "$VPS_RUNTIME_FILE" 2>/dev/null || true
+      cp "$VPS_BACKUP_FILE" "$VPS_CANON_FILE" 2>/dev/null || true
+      chmod 600 "$VPS_RUNTIME_FILE" "$VPS_CANON_FILE" 2>/dev/null || true
+      old_expected=0; grep -q 'VPS-待填写' "$VPS_BACKUP_FILE" 2>/dev/null && old_expected=1
+      vps_restart
+      vps_verify "$old_expected" || true
+      vps_fail "重启或 API 校验失败，已自动回滚"
+    fi
+    ;;
+  vps_rollback)
+    vps_ensure
+    vps_config_migrated || { vps_fail "VPS provider 未初始化（配置缺少 vps-provider）"; exit 0; }
+    [ -f "$VPS_BACKUP_FILE" ] || { vps_fail "没有可回滚的 VPS 备份"; exit 0; }
+    cp "$VPS_BACKUP_FILE" "$VPS_RUNTIME_FILE" || { vps_fail "回滚写入失败"; exit 0; }
+    cp "$VPS_BACKUP_FILE" "$VPS_CANON_FILE" || true
+    chmod 600 "$VPS_RUNTIME_FILE" "$VPS_CANON_FILE" 2>/dev/null || true
+    expected=0; grep -q 'VPS-待填写' "$VPS_BACKUP_FILE" && expected=1
+    vps_restart
+    if vps_verify "$expected"; then vps_ok_json; else vps_fail "回滚后重启/API 校验失败"; fi
     ;;
   set)
     case "$key" in

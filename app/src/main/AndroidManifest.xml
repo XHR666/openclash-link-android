@@ -48,6 +48,10 @@
             android:exported="false"
             android:windowSoftInputMode="adjustResize" />
 
+        <activity
+            android:name=".IpLeakActivity"
+            android:exported="false" />
+
         <service
             android:name=".LinkService"
             android:exported="false"

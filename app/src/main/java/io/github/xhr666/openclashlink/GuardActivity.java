@@ -13,6 +13,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -34,6 +35,9 @@ public class GuardActivity extends Activity {
     private TextView modeAllow;
     private TextView modeBlock;
     private TextView status;
+    private FeedbackBar feedbackBar;
+    private Button saveButton;
+    private boolean busy = false;
 
     @Override
     protected void attachBaseContext(Context base) {
@@ -68,6 +72,10 @@ public class GuardActivity extends Activity {
         header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         root.addView(header);
 
+        feedbackBar = new FeedbackBar(this);
+        root.addView(feedbackBar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
         TextView intro = new TextView(this);
         intro.setText("允许名单：永不被 LeakGuard 自动断网。\n阻断名单：始终禁止访问 WAN，且优先于允许名单。");
         intro.setTextSize(13);
@@ -100,20 +108,20 @@ public class GuardActivity extends Activity {
         root.addView(scroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
 
-        Button save = new Button(this);
-        save.setText("保存 LeakGuard 名单");
-        save.setAllCaps(false);
-        save.setStateListAnimator(null);
-        save.setElevation(0);
-        save.setTextColor(Color.WHITE);
-        save.setTextSize(15);
-        save.setBackgroundResource(R.drawable.bg_primary);
-        save.setOnClickListener(v -> save());
+        saveButton = new Button(this);
+        saveButton.setText("保存 LeakGuard 名单");
+        saveButton.setAllCaps(false);
+        saveButton.setStateListAnimator(null);
+        saveButton.setElevation(0);
+        saveButton.setTextColor(Color.WHITE);
+        saveButton.setTextSize(15);
+        saveButton.setBackgroundResource(R.drawable.bg_primary);
+        saveButton.setOnClickListener(v -> save());
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 52));
         blp.topMargin = Ui.dp(this, 10);
         blp.bottomMargin = Ui.dp(this, 48);
-        root.addView(save, blp);
+        root.addView(saveButton, blp);
 
         setContentView(root);
         Ui.applyInsets(this, root);
@@ -135,12 +143,23 @@ public class GuardActivity extends Activity {
     }
 
     private void load() {
+        feedbackBar.showRunning("正在读取 LeakGuard 名单…");
         executor.execute(() -> {
             try {
                 JSONObject d = new ControlClient(profile.controlUrl, profile.controlToken).lgGet();
-                runOnUiThread(() -> { data = d; fillSelected(); render(); });
+                runOnUiThread(() -> {
+                    data = d;
+                    fillSelected();
+                    render();
+                    feedbackBar.showSuccess("LeakGuard 名单已读取");
+                });
             } catch (Exception e) {
-                runOnUiThread(() -> status.setText("读取失败：" + friendly(e)));
+                runOnUiThread(() -> {
+                    String message = "读取失败：" + friendly(e);
+                    status.setText(message);
+                    feedbackBar.showFailure(message);
+                    Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+                });
             }
         });
     }
@@ -154,9 +173,14 @@ public class GuardActivity extends Activity {
     }
 
     private void switchMode(String m) {
+        if (busy) {
+            Toast.makeText(this, "正在保存中，请稍候", Toast.LENGTH_SHORT).show();
+            return;
+        }
         mode = m;
         fillSelected();
         render();
+        feedbackBar.showInfo("名单：" + ("allow".equals(mode) ? "允许名单（不会被自动断网）" : "阻断名单（始终禁止访问 WAN）"));
     }
 
     private void render() {
@@ -187,6 +211,10 @@ public class GuardActivity extends Activity {
             text.setTextColor(selected.contains(ip) ? ThemeManager.accent(this) : ThemeManager.text(this));
             text.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 8));
             text.setOnClickListener(v -> {
+                if (busy) {
+                    Toast.makeText(this, "正在保存中，请稍候", Toast.LENGTH_SHORT).show();
+                    return;
+                }
                 if (selected.contains(ip)) selected.remove(ip);
                 else selected.add(ip);
                 render();
@@ -202,19 +230,47 @@ public class GuardActivity extends Activity {
     }
 
     private void save() {
-        if (data == null) { status.setText("列表还没加载完"); return; }
+        if (busy) {
+            Toast.makeText(this, "正在保存中，请稍候", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (data == null) {
+            status.setText("列表还没加载完");
+            feedbackBar.showFailure("列表还没加载完，请等待读取完成或重试");
+            return;
+        }
         String selectedCsv = TextUtils.join(",", selected);
         String allow = "allow".equals(mode) ? selectedCsv : join(data.optJSONArray("allow_ips"));
         String block = "block".equals(mode) ? selectedCsv : join(data.optJSONArray("block_ips"));
+        busy = true;
+        saveButton.setEnabled(false);
+        saveButton.setAlpha(0.5f);
+        saveButton.setText("保存中…");
+        status.setText("正在保存…");
+        feedbackBar.showRunning("正在保存 LeakGuard 名单…");
         executor.execute(() -> {
             try {
                 new ControlClient(profile.controlUrl, profile.controlToken).lgSet(allow, block);
                 runOnUiThread(() -> {
+                    busy = false;
+                    saveButton.setEnabled(true);
+                    saveButton.setAlpha(1f);
+                    saveButton.setText("保存 LeakGuard 名单");
                     status.setText("已保存；阻断名单优先");
                     NoticeBar.show(this, "LeakGuard 名单已保存");
+                    feedbackBar.showSuccess("LeakGuard 名单已保存；阻断名单优先");
                 });
             } catch (Exception e) {
-                runOnUiThread(() -> status.setText("保存失败：" + friendly(e)));
+                runOnUiThread(() -> {
+                    busy = false;
+                    saveButton.setEnabled(true);
+                    saveButton.setAlpha(1f);
+                    saveButton.setText("保存 LeakGuard 名单");
+                    String message = "保存失败：" + friendly(e);
+                    status.setText(message);
+                    feedbackBar.showFailure(message);
+                    Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+                });
             }
         });
     }

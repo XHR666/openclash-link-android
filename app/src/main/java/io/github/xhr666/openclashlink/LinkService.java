@@ -13,6 +13,7 @@ import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 import android.content.Intent;
 import android.graphics.drawable.Icon;
 import android.os.Build;
@@ -369,11 +370,25 @@ public class LinkService extends Service {
     private void overlayAction(String action) {
         Profile p = ProfileStore.getActive(this);
         hideAlertOverlay();
-        if (p == null) return;
+        if (p == null) {
+            mainHandler.post(() -> Toast.makeText(this, "操作未发送：未找到设备配置",
+                    Toast.LENGTH_LONG).show());
+            return;
+        }
+        final String label = "allow".equals(action) ? "允许继续使用" : "立即断网";
+        mainHandler.post(() -> Toast.makeText(this, "正在发送：" + label + "…",
+                Toast.LENGTH_SHORT).show());
         new Thread(() -> {
             try {
                 new ControlClient(p.controlUrl, p.controlToken).action(action);
-            } catch (Exception ignored) {
+                AppLog.log("overlay", "action " + action + " sent");
+                mainHandler.post(() -> Toast.makeText(this, label + " 已发送",
+                        Toast.LENGTH_SHORT).show());
+            } catch (Exception e) {
+                String reason = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                AppLog.log("overlay", "action " + action + " failed: " + reason);
+                mainHandler.post(() -> Toast.makeText(this, label + " 失败：" + reason,
+                        Toast.LENGTH_LONG).show());
             }
         }).start();
     }

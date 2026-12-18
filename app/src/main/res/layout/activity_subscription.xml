@@ -48,6 +48,16 @@
         android:textColor="#93A1B3"
         android:textSize="12sp" />
 
+    <io.github.xhr666.openclashlink.FeedbackBar
+        android:id="@+id/feedbackBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginLeft="20dp"
+        android:layout_marginTop="4dp"
+        android:layout_marginRight="20dp"
+        android:layout_marginBottom="2dp"
+        android:visibility="gone" />
+
     <ScrollView
         android:id="@+id/subscriptionScroll"
         android:layout_width="match_parent"

@@ -8,6 +8,7 @@ import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -22,6 +23,8 @@ public class ProfileEditActivity extends Activity {
     private EditText controlToken;
     private TextView error;
     private Button testSave;
+    private FeedbackBar feedbackBar;
+    private boolean busy = false;
 
     @Override
     protected void attachBaseContext(Context base) {
@@ -49,6 +52,7 @@ public class ProfileEditActivity extends Activity {
         controlToken = findViewById(R.id.profileControlToken);
         error = findViewById(R.id.editError);
         testSave = findViewById(R.id.testSaveButton);
+        feedbackBar = findViewById(R.id.feedbackBar);
         Ui.primary(testSave);
 
         name.setText(profile.name);
@@ -63,6 +67,10 @@ public class ProfileEditActivity extends Activity {
     }
 
     private void testAndSave() {
+        if (busy) {
+            Toast.makeText(this, "正在验证中，请稍候", Toast.LENGTH_SHORT).show();
+            return;
+        }
         hideError();
         final String n = name.getText().toString().trim();
         final String cUrl = normalize(controllerUrl.getText().toString());
@@ -112,6 +120,7 @@ public class ProfileEditActivity extends Activity {
                 profile.controlUrl = finalLUrl;
                 profile.controlToken = lToken;
                 ProfileStore.upsert(this, profile);
+                Toast.makeText(this, "设备已保存：" + n, Toast.LENGTH_SHORT).show();
                 setResult(RESULT_OK);
                 finish();
             });
@@ -133,13 +142,19 @@ public class ProfileEditActivity extends Activity {
     }
 
     private void setBusy(boolean busy) {
+        this.busy = busy;
         testSave.setEnabled(!busy);
         testSave.setText(busy ? "验证中…" : "测试并保存");
+        if (busy) {
+            feedbackBar.showRunning("正在验证控制器与 LeakGuard 控制端…");
+        }
     }
 
     private void showError(String text) {
         error.setText(text);
         error.setVisibility(View.VISIBLE);
+        feedbackBar.showFailure(text);
+        Toast.makeText(this, text, Toast.LENGTH_LONG).show();
     }
 
     private void hideError() {

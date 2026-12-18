@@ -98,3 +98,42 @@ but not tapped; full action integration is covered by the same allow API.
 
 Three-line notification was visually verified on 2026-12-05:
 `下行 ... 上行 ...` / `IP ...` / `DNS ...`, exactly one app notification.
+
+## 2026-12-19 — operation feedback and keyless ipleak diagnostics
+
+Commands (Android SDK/JDK 17 environment):
+
+```sh
+# Ensure ANDROID_HOME and JDK 17 are on PATH
+./gradlew :app:testDebugUnitTest
+./gradlew :app:assembleDebug
+```
+
+Results:
+
+- Unit tests: 34 tests, 0 failures, 0 errors (baseline before this change:
+  8 tests). New: `ActionFeedbackTest` (9), `IpLeakClientTest` (13),
+  `NodeSwitchVerifierTest` (4).
+- Debug APK: `app/build/outputs/apk/debug/app-debug.apk` built; manifest
+  contains `IpLeakActivity`; debug APK is not release-signed.
+- ipleak endpoint shapes were checked from the development environment with
+  `curl`: `/json/` (single egress object), `/json/8.8.8.8` and
+  `/json/example.com` (`ips` map), and
+  `https://<session>-<label>.ipleak.net/dnsdetection/` (`session` + `ip` map
+  of resolver IP to hit count). No credentials are used.
+- Mutation checks on isolated copies (expected red sets equal actual red sets):
+  - `NodeSwitchVerifier.confirmed` always true ⇒ only
+    `NodeSwitchVerifierTest.onlyExactReadBackConfirmsSwitch` fails.
+  - `ActionFeedback.finish` accepts unknown ids ⇒ only
+    `ActionFeedbackTest.successRequiresMatchingOperationId` fails.
+  - ipleak error payload ignored ⇒ only
+    `IpLeakClientTest.invalidJsonAndErrorPayloadsFail` fails.
+
+Not verified:
+
+- App installation and UI interaction on a physical device (no ADB device was
+  attached during this change); feedback bar layout and live node switching
+  were not exercised on-device.
+- ipleak requests from inside the Android app over a real phone network; unit
+  tests cover parsing/URL/session logic and the HTTP error/success reader
+  against a local loopback server.

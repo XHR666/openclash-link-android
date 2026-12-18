@@ -47,6 +47,9 @@ public class ProfilesActivity extends Activity {
     private boolean hasLoaded = false;
     private BroadcastReceiver leakReceiver;
     private Dialog leakDialog;
+    private FeedbackBar feedbackBar;
+    private final java.util.concurrent.atomic.AtomicBoolean controlInFlight =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
 
     @Override
     protected void attachBaseContext(Context base) {
@@ -62,6 +65,7 @@ public class ProfilesActivity extends Activity {
         container = findViewById(R.id.profilesContainer);
         emptyText = findViewById(R.id.emptyText);
         refreshLayout = findViewById(R.id.profilesRefresh);
+        feedbackBar = findViewById(R.id.feedbackBar);
         refreshLayout.setColorSchemeColors(ThemeManager.accent(this));
         refreshLayout.setProgressBackgroundColorSchemeColor(ThemeManager.surface(this));
         refreshLayout.setProgressViewOffset(false, Ui.dp(this, 12), Ui.dp(this, 72));
@@ -117,15 +121,29 @@ public class ProfilesActivity extends Activity {
     }
 
     private void runControl(Profile p, String action) {
+        if (!controlInFlight.compareAndSet(false, true)) {
+            Toast.makeText(this, "正在发送操作，请稍候", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String label = "allow".equals(action) ? "允许继续使用" : "请求断网";
+        feedbackBar.showRunning("正在发送：" + label + "…");
         executor.execute(() -> {
             try {
                 new ControlClient(p.controlUrl, p.controlToken).action(action);
-                main.post(() -> Toast.makeText(this,
-                        "allow".equals(action) ? "已允许继续使用" : "已请求断网",
-                        Toast.LENGTH_SHORT).show());
+                String message = "allow".equals(action) ? "已允许继续使用" : "已请求断网";
+                main.post(() -> {
+                    controlInFlight.set(false);
+                    feedbackBar.showSuccess(message);
+                    Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+                });
             } catch (Exception e) {
-                main.post(() -> Toast.makeText(this, "操作失败：" + e.getMessage(),
-                        Toast.LENGTH_LONG).show());
+                String message = "操作失败：" + (e.getMessage() == null
+                        ? e.getClass().getSimpleName() : e.getMessage());
+                main.post(() -> {
+                    controlInFlight.set(false);
+                    feedbackBar.showFailure(message);
+                    Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+                });
             }
         });
     }
@@ -154,6 +172,11 @@ public class ProfilesActivity extends Activity {
         if (showSkeleton || !hasLoaded) {
             refreshLayout.setRefreshing(true);
         }
+        if (!profiles.isEmpty()) {
+            feedbackBar.showRunning("正在检测设备状态…");
+        } else {
+            feedbackBar.clear();
+        }
         final int gen = ++generation;
         probePending = profiles.size();
         if (probePending == 0) finishLoading();
@@ -171,6 +194,9 @@ public class ProfilesActivity extends Activity {
 
     private void finishLoading() {
         refreshLayout.setRefreshing(false);
+        if (!profiles.isEmpty() && !controlInFlight.get()) {
+            feedbackBar.showSuccess("设备状态已刷新：" + profiles.size() + " 台");
+        }
     }
 
     private void probeDone() {
@@ -306,8 +332,11 @@ public class ProfilesActivity extends Activity {
         TextView cancel = menuRow("取消", v -> dialog.dismiss());
         TextView delete = menuRow("删除", v -> {
             dialog.dismiss();
+            String name = p.name;
             ProfileStore.delete(this, p.id);
             refresh();
+            NoticeBar.show(this, "已删除设备：" + name);
+            Toast.makeText(this, "已删除设备：" + name, Toast.LENGTH_SHORT).show();
         });
         delete.setTextColor(Color.parseColor("#FF6B6B"));
         buttons.addView(cancel);

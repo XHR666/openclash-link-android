@@ -124,6 +124,9 @@ public final class ThemeManager {
     }
 
     private static void applyRecursive(android.app.Activity a, View v) {
+        // FeedbackBar styles itself for the active theme (running/success/
+        // failure colors) and manages its own visibility.
+        if (v instanceof FeedbackBar) return;
         if (v instanceof TextView) {
             TextView tv = (TextView) v;
             int originalText = tv.getCurrentTextColor();

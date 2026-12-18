@@ -172,6 +172,13 @@
                 android:textSize="12sp"
                 android:visibility="gone" />
 
+            <io.github.xhr666.openclashlink.FeedbackBar
+                android:id="@+id/feedbackBar"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:visibility="gone" />
+
             <Button
                 android:id="@+id/testSaveButton"
                 android:layout_width="match_parent"

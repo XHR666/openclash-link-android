@@ -25,6 +25,11 @@ Main features:
 - Live node/group selection and latency scan (scan never changes the node).
 - TUN switch with a real 55-second rollback countdown and watchdog.
 - Egress/DNS, WebRTC, STUN, keyless IP reputation, and multi-site probes.
+- Keyless ipleak.net egress / IP / domain / DNS resolver diagnostics with a
+  persistent 40-character session and a fresh label per DNS request.
+- Immediately visible running/success/failure feedback for control, settings,
+  subscription, VPS, ACL and LeakGuard actions, including node switching from
+  any control page.
 - Subscription read/update/write with usage and expiry, plus router config
   listing/switching.
 - Foreground notification with speed, IP/DNS, single-instance check and
@@ -253,6 +258,8 @@ OpenClash Link 是一个独立的 Android 控制器 + 路由器端 LeakGuard 工
 - 节点/分组实时切换与延迟扫描（扫描不会自动切换节点）。
 - TUN 切换、真实 55 秒回滚倒计时与 watchdog。
 - 出口 IP/DNS、WebRTC、STUN、免密钥 IP 纯净度、多站点探测。
+- 免密钥 ipleak.net 出口 / IP / 域名 / DNS 解析器诊断（固定 40 位 Session，每次 DNS 请求使用新 label）。
+- 控制、设置、订阅、VPS、ACL、LeakGuard 等操作即时显示进行中/成功/失败反馈；节点切换在任意控制页可见。
 - 订阅读取/更新/写入、用量/到期，以及路由器配置列表和切换。
 - 前台通知（速度、IP/DNS、单例检测、告警）、其他应用上层悬浮提醒。
 - 亮色/暗色/跟随系统、ANR/运行/崩溃日志、复制/导出、清空日志/缓存。

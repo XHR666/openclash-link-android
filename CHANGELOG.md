@@ -1,5 +1,31 @@
 # Changelog
 
+## 2.0.1-beta15 — operation feedback and keyless ipleak diagnostics
+
+- Added a shared in-layout feedback bar (`FeedbackBar`) backed by a pure
+  `ActionFeedback` state machine. Every actionable control in the control,
+  settings, profile edit, subscription, VPS config, ACL and LeakGuard screens
+  shows running/success/failure immediately, and duplicate taps are rejected
+  while an operation is in flight.
+- Node switching now shows the target node and group on every control page and
+  inline on the Nodes page. Success is reported only after `GET
+  /proxies/<group>` read-back equals the requested node; read-back mismatch,
+  API errors and timeouts are explicit failures.
+- Wired the previously inert 域名嗅探 / 流媒体解锁 checkboxes to `sniffer` /
+  `stream` writes with read-back confirmation and rollback of the checkbox on
+  failure. Selector options show `（应用中…）` until the router state is read
+  back.
+- Added keyless ipleak.net diagnostics (高级 → 网络诊断 → ipleak IP / DNS
+  泄漏检测): current egress JSON, specific IP/domain lookup, auto/IPv4/IPv6
+  host selection, persistent 40-character session (copy/reset), a fresh label
+  for every DNS detection request, tolerant JSON parsing with raw-response
+  fallback, and explicit HTTP/timeout errors.
+- Node scan now runs on its own executor so a running latency scan does not
+  block node switching.
+- Added unit tests for the feedback state machine, node-switch read-back
+  verification, and ipleak URL/session/label/JSON/DNS parsing (including
+  invalid, empty, error-payload and HTTP error branches).
+
 ## 2.0.1-beta14 — user-supplied VPS configuration
 
 - Native **VPS 配置（用户自填）** page (高级 menu) with protocol form and YAML

@@ -48,13 +48,32 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public class ControlActivity extends Activity {
+    private static final String OP_CONNECT = "connect";
+    private static final String OP_NODE_SWITCH = "node_switch";
+    private static final String OP_MODE = "mode";
+    private static final String OP_RUN_MODE = "run_mode";
+    private static final String OP_DIRECT = "direct";
+    private static final String OP_SETTING = "setting";
+    private static final String OP_LEAK_CHECK = "leak_check";
+    private static final String OP_LEAK_ACTION = "leak_action";
+    private static final String OP_DIRECT_DIAG = "direct_diag";
+
     private static final String[] GROUP_TYPES = {
             "Selector", "URLTest", "Fallback", "LoadBalance", "Relay"
     };
 
     private SharedPreferences prefs;
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final ExecutorService scanExecutor = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
+    private final ActionFeedback feedback = new ActionFeedback();
+    private FeedbackBar feedbackBar;
+    private TextView nodeFeedbackText;
+    private TextView nodeHint;
+    private final java.util.concurrent.atomic.AtomicBoolean scanInFlight =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+    private boolean busy = false;
+    private boolean suppressNotify = false;
 
     private ClashClient clash;
     private ControlClient control;
@@ -140,6 +159,9 @@ public class ControlActivity extends Activity {
         tabOverview = findViewById(R.id.tabOverview);
         tabNodes = findViewById(R.id.tabNodes);
         tabAdvanced = findViewById(R.id.tabAdvanced);
+        feedbackBar = findViewById(R.id.feedbackBar);
+        nodeFeedbackText = findViewById(R.id.nodeFeedbackText);
+        nodeHint = findViewById(R.id.nodeHint);
         setupPages();
 
         String id = getIntent().getStringExtra("profile_id");
@@ -186,9 +208,12 @@ public class ControlActivity extends Activity {
         Ui.secondary(findViewById(R.id.checkButton));
         Ui.secondary(findViewById(R.id.allowButton));
         Ui.secondary(findViewById(R.id.blockButton));
+        Ui.secondary(findViewById(R.id.ipleakButton));
         bindActions();
         setContentVisible(false);
+        suppressNotify = true;
         notifySwitch.setChecked(prefs.getBoolean("notify", false));
+        suppressNotify = false;
 
         connect();
         if (notifySwitch.isChecked()) {
@@ -242,16 +267,44 @@ public class ControlActivity extends Activity {
     private void setupChoice(TextView view, int labelsRes, int valuesRes, int initial,
                              String title, String key) {
         String[] labels = getResources().getStringArray(labelsRes);
+        String[] values = getResources().getStringArray(valuesRes);
         view.setTag(initial);
         view.setText(labels[initial]);
         view.setOnClickListener(v -> {
+            if (busy) {
+                showBusyNotice();
+                return;
+            }
+            if (!settingsReady) {
+                Toast.makeText(this, "正在读取状态，请稍候", Toast.LENGTH_SHORT).show();
+                return;
+            }
             int current = view.getTag() instanceof Integer ? (Integer) view.getTag() : 0;
             showChoice(title, labelsRes, current, index -> {
-                view.setTag(index);
-                view.setText(getResources().getStringArray(labelsRes)[index]);
-                if (settingsReady && !suppressSettings) {
-                    applyControl(key, getResources().getStringArray(valuesRes)[index], title);
+                if (index == current) {
+                    if (!feedback.isAnyRunning()) {
+                        feedbackBar.showInfo(title + " 未变更：" + labels[index]);
+                    }
+                    return;
                 }
+                if (!settingsReady || suppressSettings) return;
+                final String value = values[index];
+                final String label = title + "：" + labels[index];
+                suppressSettings = true;
+                view.setTag(index);
+                view.setText(labels[index] + "（应用中…）");
+                suppressSettings = false;
+                applyControl(key, value, label, () -> {
+                    suppressSettings = true;
+                    view.setTag(current);
+                    view.setText(labels[current]);
+                    suppressSettings = false;
+                }, () -> {
+                    suppressSettings = true;
+                    view.setTag(index);
+                    view.setText(labels[index]);
+                    suppressSettings = false;
+                });
             });
         });
     }
@@ -419,7 +472,11 @@ public class ControlActivity extends Activity {
 
     private void applyRunMode(String mode, String label) {
         if (control == null || !control.isConfigured()) {
-            statusText.setText("请先配置 LeakGuard 控制端（8081）");
+            announceFailure("请先配置 LeakGuard 控制端（8081）");
+            return;
+        }
+        if (busy) {
+            showBusyNotice();
             return;
         }
         String current = lastEnMode == null ? "" : lastEnMode;
@@ -428,21 +485,24 @@ public class ControlActivity extends Activity {
         else if ("mixed".equals(mode)) target = current.startsWith("redir-host") ? "redir-host-mix" : "fake-ip-mix";
         else target = current.startsWith("redir-host") ? "redir-host" : "fake-ip";
         if (target.equals(current)) {
-            statusText.setText(label + "已在运行");
+            String message = label + "已在运行";
+            statusText.setText(message);
+            Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+            if (!feedback.isAnyRunning()) feedbackBar.showInfo(message);
             return;
         }
         if (directSwitch.isChecked()) {
-            statusText.setText("请先退出直连模式再切换运行模式");
+            announceFailure("请先退出直连模式再切换运行模式");
             return;
         }
         if ("enhanced".equals(mode)) {
-            doApplyRunMode(mode, label);
+            doApplyRunMode(mode, label, target);
         } else {
-            showRunModeConfirm(mode, label);
+            showRunModeConfirm(mode, label, target);
         }
     }
 
-    private void showRunModeConfirm(String mode, String label) {
+    private void showRunModeConfirm(String mode, String label, String target) {
         Dialog dialog = new Dialog(this);
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
@@ -473,7 +533,7 @@ public class ControlActivity extends Activity {
         go.setTextSize(14);
         go.setTextColor(ThemeManager.accent(this));
         go.setPadding(dp(12), dp(12), dp(12), dp(12));
-        go.setOnClickListener(v -> { dialog.dismiss(); doApplyRunMode(mode, label); });
+        go.setOnClickListener(v -> { dialog.dismiss(); doApplyRunMode(mode, label, target); });
         actions.addView(cancel);
         actions.addView(go);
         panel.addView(actions);
@@ -488,26 +548,58 @@ public class ControlActivity extends Activity {
         dialog.show();
     }
 
-    private void doApplyRunMode(String mode, String label) {
-        setBusy(true, "正在切换到 " + label + "…");
-        if ("tun".equals(mode) || "mixed".equals(mode)) {
+    private void doApplyRunMode(String mode, String label, String target) {
+        String running = "正在切换运行模式：" + label + "…";
+        if (!beginAction(OP_RUN_MODE, running)) return;
+        setBusy(true, running);
+        boolean isTunOrMixed = "tun".equals(mode) || "mixed".equals(mode);
+        if (isTunOrMixed) {
             showRunModeProgress(mode, label);
+        } else {
+            feedback.update(OP_RUN_MODE, "已提交，正在重建配置并等待核心确认…");
+            renderFeedback();
         }
         executor.execute(() -> {
+            String error = null;
+            String observed = "";
             try {
                 control.runMode(mode);
-                main.postDelayed(() -> {
-                    loadControlStatus();
-                    if (!"tun".equals(mode) && !"mixed".equals(mode)) {
-                        setBusy(false, label + " 已提交，正在重建配置");
+                int attempts = isTunOrMixed ? 55 : 25;
+                boolean confirmed = false;
+                for (int i = 0; i < attempts; i++) {
+                    try {
+                        JSONObject s = control.status();
+                        observed = s.optString("en_mode", "");
+                        if (target.equals(observed)) {
+                            confirmed = true;
+                            break;
+                        }
+                    } catch (Exception ignored) {
                     }
-                }, 1800);
+                    Thread.sleep(1000);
+                }
+                if (!confirmed) {
+                    error = "未读回目标模式 " + target + "（当前="
+                            + (observed.isEmpty() ? "未知" : observed) + "）";
+                }
             } catch (Exception e) {
-                main.post(() -> {
-                    dismissRunModeProgress();
-                    setBusy(false, label + " 切换失败：" + friendlyError(e));
-                });
+                error = friendlyError(e);
             }
+            final String finalError = error;
+            main.post(() -> {
+                dismissRunModeProgress();
+                if (finalError == null) {
+                    String message = "运行模式已确认：" + label + "（" + target + "）";
+                    setBusy(false, message);
+                    finishAction(OP_RUN_MODE, true, message);
+                    loadControlStatus();
+                } else {
+                    String message = "运行模式切换失败：" + label + " · " + finalError;
+                    setBusy(false, message);
+                    finishAction(OP_RUN_MODE, false, message);
+                    loadControlStatus();
+                }
+            });
         });
     }
 
@@ -563,11 +655,9 @@ public class ControlActivity extends Activity {
                 progress.setProgress(sec);
             }
             @Override public void onFinish() {
-                countdown.setText("等待回滚/确认状态…");
+                countdown.setText("55 秒窗口结束，等待状态读回…");
                 progress.setProgress(0);
                 loadControlStatus();
-                setBusy(false, label + " 55 秒窗口结束，正在确认状态");
-                dismissRunModeProgress();
             }
         }.start();
     }
@@ -591,7 +681,7 @@ public class ControlActivity extends Activity {
     }
 
     private void bindActions() {
-        findViewById(R.id.scanButton).setOnClickListener(v -> startScan());
+        findViewById(R.id.scanButton).setOnClickListener(v -> startScan(true));
         findViewById(R.id.refreshButton).setOnClickListener(v -> connect());
         findViewById(R.id.modeRule).setOnClickListener(v -> applyMode("rule"));
         findViewById(R.id.modeGlobal).setOnClickListener(v -> applyMode("global"));
@@ -607,12 +697,15 @@ public class ControlActivity extends Activity {
                 startActivity(new Intent(this, SettingsActivity.class)));
         findViewById(R.id.vpsConfigButton).setOnClickListener(v ->
                 startActivity(new Intent(this, VpsConfigActivity.class)));
+        findViewById(R.id.ipleakButton).setOnClickListener(v ->
+                startActivity(new Intent(this, IpLeakActivity.class)));
 
         findViewById(R.id.checkButton).setOnClickListener(v -> checkLeak());
         findViewById(R.id.allowButton).setOnClickListener(v -> controlAction("allow", "已允许继续使用"));
         findViewById(R.id.blockButton).setOnClickListener(v -> controlAction("block", "已请求断网"));
 
         notifySwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            if (suppressNotify) return;
             prefs.edit().putBoolean("notify", isChecked).apply();
             if (isChecked) {
                 requestNotificationPermission();
@@ -620,10 +713,72 @@ public class ControlActivity extends Activity {
             } else {
                 stopService(new Intent(this, LinkService.class));
             }
+            String message = isChecked ? "常驻通知已开启" : "常驻通知已关闭";
+            if (!feedback.isAnyRunning()) feedbackBar.showSuccess(message);
+            Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
         });
         directSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
             if (!suppressDirect) applyDirect(isChecked);
         });
+        snifferCheck.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            if (suppressSettings || !settingsReady) return;
+            final boolean target = isChecked;
+            applyControl("sniffer", target ? "1" : "0", "域名嗅探", () -> {
+                suppressSettings = true;
+                snifferCheck.setChecked(!target);
+                suppressSettings = false;
+            }, null);
+        });
+        streamCheck.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            if (suppressSettings || !settingsReady) return;
+            final boolean target = isChecked;
+            applyControl("stream", target ? "1" : "0", "流媒体解锁", () -> {
+                suppressSettings = true;
+                streamCheck.setChecked(!target);
+                suppressSettings = false;
+            }, null);
+        });
+    }
+
+    private void renderFeedback() {
+        if (feedbackBar != null) feedbackBar.show(feedback.snapshot());
+    }
+
+    private void showBusyNotice() {
+        String running = feedback.snapshot().message;
+        String message = running.isEmpty() ? "正在处理中，请稍候" : "正在处理：" + running;
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+        if (!running.isEmpty() && feedback.snapshot().isRunning()) {
+            feedbackBar.showRunning(running);
+        }
+    }
+
+    /** Starts a labelled operation. Duplicate taps on the same operation are rejected. */
+    private boolean beginAction(String operationId, String message) {
+        if (!feedback.begin(operationId, message)) {
+            showBusyNotice();
+            return false;
+        }
+        renderFeedback();
+        return true;
+    }
+
+    /**
+     * Finishes an operation only if it is still the active one, so a stale
+     * callback can never turn into a visible false success.
+     */
+    private void finishAction(String operationId, boolean success, String message) {
+        if (!feedback.finish(operationId, success, message)) return;
+        renderFeedback();
+        statusText.setText(message);
+        Toast.makeText(this, message, success ? Toast.LENGTH_SHORT : Toast.LENGTH_LONG).show();
+    }
+
+    /** Immediate failure feedback for local validation errors with no running op. */
+    private void announceFailure(String message) {
+        statusText.setText(message);
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+        if (!feedback.isAnyRunning()) feedbackBar.showFailure(message);
     }
 
     private String getSpinnerValue(TextView view, int arrayRes) {
@@ -650,11 +805,18 @@ public class ControlActivity extends Activity {
 
 
     private void connect() {
+        String initialMessage = "正在获取状态…";
+        if (!feedback.begin(OP_CONNECT, initialMessage)) {
+            if (controlRefresh != null) controlRefresh.setRefreshing(false);
+            showBusyNotice();
+            return;
+        }
+        renderFeedback();
         clash = new ClashClient(profile.controllerUrl, profile.controllerSecret);
         control = new ControlClient(profile.controlUrl, profile.controlToken);
         settingsReady = false;
         directSwitch.setEnabled(false);
-        setBusy(true, "正在获取状态…");
+        setBusy(true, initialMessage);
         setContentVisible(false);
 
         executor.execute(() -> {
@@ -673,6 +835,7 @@ public class ControlActivity extends Activity {
                 main.post(() -> {
                     applyStatusToUi(initialStatus);
                     setBusy(false, "直连模式  未使用代理");
+                    finishAction(OP_CONNECT, true, "直连模式  未使用代理");
                     showDirectOnly();
                     finishLoading();
                 });
@@ -684,7 +847,10 @@ public class ControlActivity extends Activity {
                 JSONObject proxies = null;
                 // OpenClash can take several seconds after direct mode is
                 // stopped; do not turn that startup window into an error.
-                main.post(() -> statusText.setText("正在等待控制器…"));
+                main.post(() -> {
+                    statusText.setText("正在等待控制器…");
+                    if (feedback.update(OP_CONNECT, "正在等待控制器…")) renderFeedback();
+                });
                 for (int attempt = 0; attempt < 12; attempt++) {
                     try {
                         configs = clash.configs();
@@ -705,13 +871,14 @@ public class ControlActivity extends Activity {
                 final JSONObject finalProxies = proxies;
                 main.post(() -> {
                     setBusy(false, "已连接  模式 " + mode);
+                    finishAction(OP_CONNECT, true, "已连接  模式 " + mode);
                     highlightMode(mode);
                     showModeGroups();
                     finishLoading();
                     renderGroups(finalProxies);
                     if (!scanStarted) {
                         scanStarted = true;
-                        startScan();
+                        startScan(false);
                     }
                     if (initialStatus != null) applyStatusToUi(initialStatus);
                     else {
@@ -722,6 +889,7 @@ public class ControlActivity extends Activity {
             } catch (Exception e) {
                 main.post(() -> {
                     setBusy(false, "连接失败：" + e.getMessage());
+                    finishAction(OP_CONNECT, false, "连接失败：" + e.getMessage());
                     setContentVisible(false);
                     finishLoading();
                 });
@@ -765,17 +933,28 @@ public class ControlActivity extends Activity {
     }
 
     private void setBusy(boolean busy, String text) {
+        this.busy = busy;
         if (!busy && controlRefresh != null) controlRefresh.setRefreshing(false);
         statusText.setText(text);
-        findViewById(R.id.refreshButton).setEnabled(!busy);
-        findViewById(R.id.scanButton).setEnabled(!busy);
-        findViewById(R.id.modeRule).setEnabled(!busy);
-        findViewById(R.id.modeGlobal).setEnabled(!busy);
-        findViewById(R.id.modeDirect).setEnabled(!busy);
-        findViewById(R.id.runEnhanced).setEnabled(!busy);
-        findViewById(R.id.runTun).setEnabled(!busy);
-        findViewById(R.id.runMixed).setEnabled(!busy);
-        directSwitch.setEnabled(!busy);
+        int[] ids = {
+                R.id.refreshButton, R.id.modeRule, R.id.modeGlobal, R.id.modeDirect,
+                R.id.runEnhanced, R.id.runTun, R.id.runMixed, R.id.directExitButton,
+                R.id.directDiagButton, R.id.checkButton, R.id.allowButton, R.id.blockButton,
+                R.id.siteTestButton, R.id.purityStatus, R.id.enModeSpinner, R.id.chinaSpinner,
+                R.id.dnsSpinner, R.id.snifferCheck, R.id.streamCheck, R.id.directSwitch
+        };
+        for (int id : ids) {
+            View view = findViewById(id);
+            if (view == null) continue;
+            view.setEnabled(!busy);
+            view.setAlpha(busy ? 0.5f : 1f);
+        }
+        View scan = findViewById(R.id.scanButton);
+        if (scan != null) {
+            boolean scanEnabled = !busy && !scanInFlight.get();
+            scan.setEnabled(scanEnabled);
+            scan.setAlpha(scanEnabled ? 1f : 0.5f);
+        }
     }
 
     private void renderGroups(JSONObject root) {
@@ -844,6 +1023,10 @@ public class ControlActivity extends Activity {
     }
 
     private void showGroupSheet(String groupName, JSONArray all, String now) {
+        if (busy || feedback.isRunning(OP_NODE_SWITCH)) {
+            showBusyNotice();
+            return;
+        }
         Dialog dialog = new Dialog(this);
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
@@ -891,8 +1074,19 @@ public class ControlActivity extends Activity {
             latency.setTextSize(12);
             row.addView(latency);
             row.setOnClickListener(v -> {
+                if (busy || feedback.isRunning(OP_NODE_SWITCH)) {
+                    showBusyNotice();
+                    return;
+                }
+                if (nodeName.equals(now)) {
+                    if (!feedback.isAnyRunning()) {
+                        feedbackBar.showInfo("当前节点已是 " + nodeName);
+                    }
+                    dialog.dismiss();
+                    return;
+                }
                 dialog.dismiss();
-                if (!nodeName.equals(now)) switchNode(groupName, nodeName);
+                switchNode(groupName, nodeName);
             });
             list.addView(row);
         }
@@ -915,13 +1109,25 @@ public class ControlActivity extends Activity {
         dialog.show();
     }
 
-    private void startScan() {
+    private void startScan(boolean userInitiated) {
         if (clash == null || !clash.isConfigured()) {
-            statusText.setText("请先连接控制器");
+            if (userInitiated) announceFailure("请先连接控制器");
+            else latencyText.setText("请先连接控制器");
             return;
         }
+        if (!scanInFlight.compareAndSet(false, true)) {
+            if (userInitiated) {
+                Toast.makeText(this, "测速正在进行中，请稍候", Toast.LENGTH_SHORT).show();
+            }
+            return;
+        }
+        TextView scanButton = findViewById(R.id.scanButton);
+        scanButton.setEnabled(false);
+        scanButton.setAlpha(0.5f);
+        scanButton.setText("测速中…");
         latencyText.setText("测速中…（不会自动切换节点）");
-        executor.execute(() -> NodeScanner.scan(clash, new NodeScanner.Callback() {
+        if (nodeHint != null) nodeHint.setText("测速中…（不会自动切换节点）");
+        scanExecutor.execute(() -> NodeScanner.scan(clash, new NodeScanner.Callback() {
             @Override
             public void onFinished(Map<String, Integer> result) {
                 main.post(() -> {
@@ -931,34 +1137,112 @@ public class ControlActivity extends Activity {
                         Integer d = result.get(e.getKey());
                         e.getValue().setText(d == null ? "--" : (d > 0 ? d + "ms" : "×"));
                     }
-                    latencyText.setText("测速完成：" + result.size() + " 个节点（仅显示，未切换）");
+                    String message = "测速完成：" + result.size() + " 个节点（仅显示，未切换）";
+                    latencyText.setText(message);
+                    if (nodeHint != null) nodeHint.setText("测速完成：仅显示延迟，不自动切换节点。");
+                    finishScanUi();
+                    Toast.makeText(ControlActivity.this, message, Toast.LENGTH_SHORT).show();
                 });
             }
 
             @Override
             public void onError(Exception e) {
-                main.post(() -> latencyText.setText("测速失败：" + e.getMessage()));
+                main.post(() -> {
+                    String message = "测速失败：" + describeNodeError(e);
+                    latencyText.setText(message);
+                    if (nodeHint != null) nodeHint.setText(message);
+                    finishScanUi();
+                    Toast.makeText(ControlActivity.this, message, Toast.LENGTH_LONG).show();
+                });
             }
         }));
     }
 
+    private void finishScanUi() {
+        scanInFlight.set(false);
+        TextView scanButton = findViewById(R.id.scanButton);
+        if (scanButton == null) return;
+        boolean enabled = !busy;
+        scanButton.setEnabled(enabled);
+        scanButton.setAlpha(enabled ? 1f : 0.5f);
+        scanButton.setText("测速全部");
+    }
+
     private void switchNode(String group, String name) {
-        setBusy(true, "切换节点中…");
+        if (clash == null || !clash.isConfigured()) {
+            announceFailure("控制器未连接，无法切换节点");
+            return;
+        }
+        String running = NodeSwitchVerifier.runningMessage(group, name);
+        if (!beginAction(OP_NODE_SWITCH, running)) return;
+        setBusy(true, running);
+        showNodeFeedback(running, true, false);
+        if (nodeHint != null) nodeHint.setText("正在切换节点：" + name + "（分组 " + group + "）");
         executor.execute(() -> {
             try {
                 clash.selectProxy(group, name);
                 String now = clash.proxyNow(group);
-                if (!name.equals(now)) throw new IllegalStateException("确认失败，当前=" + now);
+                if (!NodeSwitchVerifier.confirmed(name, now)) {
+                    throw new IllegalStateException("读回不一致，当前="
+                            + (now == null || now.isEmpty() ? "未知" : now));
+                }
+                final String success = NodeSwitchVerifier.successMessage(group, name);
                 main.post(() -> {
-                    setBusy(false, "已切换到 " + name);
-                    Toast.makeText(this, "已切换：" + name, Toast.LENGTH_SHORT).show();
-                    connect();
-                    startScan();
+                    setBusy(false, success);
+                    showNodeFeedback(success, false, true);
+                    if (nodeHint != null) nodeHint.setText("节点已读回确认：" + name + "（分组 " + group + "）");
+                    finishAction(OP_NODE_SWITCH, true, success);
+                    refreshGroupsAfterSwitch();
                 });
             } catch (Exception e) {
-                main.post(() -> setBusy(false, "切换失败：" + e.getMessage()));
+                final String failure = NodeSwitchVerifier.failureMessage(group, name, describeNodeError(e));
+                main.post(() -> {
+                    setBusy(false, failure);
+                    showNodeFeedback(failure, false, false);
+                    if (nodeHint != null) nodeHint.setText("节点未切换（目标 " + name + "）");
+                    finishAction(OP_NODE_SWITCH, false, failure);
+                });
             }
         });
+    }
+
+    /** Read the group state back from the API after a successful switch. */
+    private void refreshGroupsAfterSwitch() {
+        if (clash == null || !clash.isConfigured()) return;
+        executor.execute(() -> {
+            try {
+                JSONObject proxies = clash.proxies();
+                main.post(() -> {
+                    renderGroups(proxies);
+                    startScan(false);
+                });
+            } catch (Exception e) {
+                main.post(() -> {
+                    if (nodeFeedbackText != null && nodeFeedbackText.getVisibility() == View.VISIBLE) {
+                        nodeFeedbackText.append("（列表刷新失败：" + describeNodeError(e) + "）");
+                    }
+                });
+            }
+        });
+    }
+
+    private void showNodeFeedback(String text, boolean running, boolean success) {
+        if (nodeFeedbackText == null) return;
+        nodeFeedbackText.setVisibility(View.VISIBLE);
+        nodeFeedbackText.setText(text);
+        int color;
+        if (running) color = ThemeManager.accent(this);
+        else if (success) color = ThemeManager.tone(this, Color.parseColor("#35D07F"));
+        else color = ThemeManager.tone(this, Color.parseColor("#FF5D5D"));
+        nodeFeedbackText.setTextColor(color);
+    }
+
+    private String describeNodeError(Exception e) {
+        if (e instanceof java.net.SocketTimeoutException) return "请求超时，状态未确认";
+        String m = e == null ? null : e.getMessage();
+        if (m == null || m.trim().isEmpty()) return e == null ? "未知错误" : e.getClass().getSimpleName();
+        if (m.contains("Software caused connection abort")) return "控制器连接被重置，请重试";
+        return m;
     }
 
     private void highlightMode(String mode) {
@@ -984,12 +1268,30 @@ public class ControlActivity extends Activity {
 
 
     private void diagnoseDirect() {
-        Toast.makeText(this, "正在诊断直连 DNS/站点…", Toast.LENGTH_SHORT).show();
-        diagnosticsExecutor.execute(() -> {
+        String running = "正在诊断直连网络（百度 / whoer）…";
+        if (!beginAction(OP_DIRECT_DIAG, running)) return;
+        final View diagButton = findViewById(R.id.directDiagButton);
+        final View exitButton = findViewById(R.id.directExitButton);
+        setEnabled(diagButton, false);
+        setEnabled(exitButton, false);
+        executor.execute(() -> {
             String baidu = probeHead("https://www.baidu.com/");
             String whoer = probeHead("https://whoer.net/");
-            main.post(() -> showDirectDiag(baidu, whoer));
+            boolean anyOk = baidu.startsWith("HTTP") || whoer.startsWith("HTTP");
+            String message = anyOk ? "直连诊断完成" : "直连诊断失败：百度与 whoer 均不可达";
+            main.post(() -> {
+                setEnabled(diagButton, true);
+                setEnabled(exitButton, true);
+                finishAction(OP_DIRECT_DIAG, anyOk, message);
+                showDirectDiag(baidu, whoer);
+            });
         });
+    }
+
+    private void setEnabled(View view, boolean enabled) {
+        if (view == null) return;
+        view.setEnabled(enabled);
+        view.setAlpha(enabled ? 1f : 0.5f);
     }
 
     private String probeHead(String urlText) {
@@ -1061,22 +1363,45 @@ public class ControlActivity extends Activity {
             suppressDirect = true;
             directSwitch.setChecked(false);
             suppressDirect = false;
-            statusText.setText("LeakGuard 控制端未配置，不能切换直连");
+            announceFailure("LeakGuard 控制端未配置，不能切换直连");
             return;
         }
-        setBusy(true, enable ? "正在切换直连…" : "正在退出直连…");
+        if (feedback.isRunning(OP_DIRECT_DIAG)) {
+            suppressDirect = true;
+            directSwitch.setChecked(!enable);
+            suppressDirect = false;
+            showBusyNotice();
+            return;
+        }
+        String running = enable ? "正在进入直连（停止 OpenClash）…" : "正在退出直连（恢复代理）…";
+        if (!beginAction(OP_DIRECT, running)) {
+            suppressDirect = true;
+            directSwitch.setChecked(!enable);
+            suppressDirect = false;
+            return;
+        }
+        setBusy(true, running);
         executor.execute(() -> {
             String error = null;
+            String detail = "";
             try {
                 // Real direct mode stops OpenClash, so no proxy core is left
                 // running. The control endpoint (uhttpd 8081) stays up.
                 control.action(enable ? "direct_on" : "direct_off");
+                final String progress = enable
+                        ? "直连已提交，正在等待 OpenClash 停止并确认状态…"
+                        : "已提交退出直连，正在等待 OpenClash 恢复并确认状态…";
+                main.post(() -> {
+                    if (feedback.update(OP_DIRECT, progress)) renderFeedback();
+                    statusText.setText(progress);
+                });
                 boolean confirmed = false;
                 for (int i = 0; i < 35; i++) {
                     try {
                         JSONObject s = control.status();
                         boolean isDirect = s.optBoolean("direct", false);
                         String core = s.optString("core_mode", "");
+                        detail = "direct=" + isDirect + " · core=" + core;
                         if (enable ? isDirect : (!isDirect && !"stopped".equals(core))) {
                             confirmed = true;
                             break;
@@ -1085,22 +1410,33 @@ public class ControlActivity extends Activity {
                     }
                     Thread.sleep(1000);
                 }
-                if (!confirmed) error = "切换已提交，但状态确认超时";
+                if (!confirmed) {
+                    error = "切换已提交，但状态确认超时（" + (detail.isEmpty() ? "无读回" : detail) + "）";
+                }
             } catch (Exception e) {
-                error = e.getMessage();
+                error = friendlyError(e);
             }
             final String finalError = error;
             main.post(() -> {
-                setBusy(false, finalError == null
-                        ? (enable ? "已进入全局直连" : "已退出全局直连")
-                        : "直连切换失败：" + finalError);
                 if (finalError == null) {
-                    Toast.makeText(this, enable ? "已进入全局直连" : "已退出全局直连", Toast.LENGTH_SHORT).show();
-                    connect();
+                    String message = enable ? "已进入全局直连" : "已退出全局直连";
+                    setBusy(false, message);
+                    finishAction(OP_DIRECT, true, message);
+                    suppressDirect = true;
+                    directSwitch.setChecked(enable);
+                    suppressDirect = false;
+                    loadControlStatus();
+                    if (!enable) {
+                        showModeGroups();
+                        reloadProxies();
+                    }
                 } else {
+                    String message = (enable ? "直连开启失败：" : "直连退出失败：") + finalError;
                     suppressDirect = true;
                     directSwitch.setChecked(!enable);
                     suppressDirect = false;
+                    setBusy(false, message);
+                    finishAction(OP_DIRECT, false, message);
                 }
             });
         });
@@ -1131,18 +1467,23 @@ public class ControlActivity extends Activity {
 
     private void applyMode(String mode) {
         if (control == null || !control.isConfigured()) {
-            statusText.setText("请先配置 LeakGuard 控制端（8081）");
+            announceFailure("请先配置 LeakGuard 控制端（8081）");
             return;
         }
-        setBusy(true, "切换模式…");
+        String label = modeLabel(mode);
+        String running = "正在切换模式：" + label + "…";
+        if (!beginAction(OP_MODE, running)) return;
+        setBusy(true, running);
         executor.execute(() -> {
             try {
                 control.set("proxy_mode", mode);
                 boolean ok = false;
+                String observed = "";
                 for (int i = 0; i < 30; i++) {
                     try {
                         JSONObject s = control.status();
-                        if (mode.equals(s.optString("proxy_mode"))) {
+                        observed = s.optString("proxy_mode", "");
+                        if (mode.equals(observed)) {
                             ok = true;
                             break;
                         }
@@ -1151,35 +1492,78 @@ public class ControlActivity extends Activity {
                     Thread.sleep(1000);
                 }
                 final boolean confirmed = ok;
+                final String lastObserved = observed;
                 final String globalNote = confirmed && "global".equals(mode) ? ensureGlobalVps() : "";
                 main.post(() -> {
-                    setBusy(false, confirmed ? "模式已确认：" + mode + globalNote
-                            : "模式切换提交，但确认超时");
                     if (confirmed) {
-                        Toast.makeText(this, "模式已切换到 " + mode + globalNote, Toast.LENGTH_SHORT).show();
-                        connect();
+                        String message = "模式已确认：" + label + globalNote;
+                        highlightMode(mode);
+                        setBusy(false, message);
+                        finishAction(OP_MODE, true, message);
+                        loadControlStatus();
+                        if (!"direct".equals(mode)) reloadProxies();
+                    } else {
+                        String message = "模式切换未确认：" + label + "（当前="
+                                + (lastObserved.isEmpty() ? "未知" : lastObserved) + "）";
+                        setBusy(false, message);
+                        finishAction(OP_MODE, false, message);
+                        loadControlStatus();
                     }
                 });
             } catch (Exception e) {
-                main.post(() -> setBusy(false, "模式切换失败：" + e.getMessage()));
+                String message = "模式切换失败：" + friendlyError(e);
+                main.post(() -> {
+                    setBusy(false, message);
+                    finishAction(OP_MODE, false, message);
+                });
             }
         });
     }
 
-    private void applyControl(String key, String value, String label) {
+    private String modeLabel(String mode) {
+        if ("rule".equals(mode)) return "规则";
+        if ("global".equals(mode)) return "全局";
+        if ("direct".equals(mode)) return "直连";
+        return mode == null ? "未知" : mode;
+    }
+
+    /** Silently refresh group/list state after an action without touching feedback. */
+    private void reloadProxies() {
+        if (clash == null || !clash.isConfigured()) return;
+        executor.execute(() -> {
+            try {
+                JSONObject proxies = clash.proxies();
+                main.post(() -> {
+                    if (!busy) renderGroups(proxies);
+                });
+            } catch (Exception ignored) {
+            }
+        });
+    }
+
+    private void applyControl(String key, String value, String label,
+                              Runnable onFailure, Runnable onConfirmed) {
         if (control == null || !control.isConfigured()) {
-            statusText.setText("请先配置 LeakGuard 控制端（8081）");
+            if (onFailure != null) onFailure.run();
+            announceFailure("请先配置 LeakGuard 控制端（8081）");
             return;
         }
-        setBusy(true, label + " 应用中…");
+        String running = label + " 应用中…";
+        if (!beginAction(OP_SETTING, running)) {
+            if (onFailure != null) onFailure.run();
+            return;
+        }
+        setBusy(true, running);
         executor.execute(() -> {
             try {
                 control.set(key, value);
                 boolean ok = false;
+                String observed = "";
                 for (int i = 0; i < 30; i++) {
                     try {
                         JSONObject s = control.status();
-                        if (value.equals(s.optString(key))) {
+                        observed = s.optString(key, "");
+                        if (value.equals(observed)) {
                             ok = true;
                             break;
                         }
@@ -1188,12 +1572,30 @@ public class ControlActivity extends Activity {
                     Thread.sleep(1000);
                 }
                 final boolean confirmed = ok;
+                final String lastObserved = observed;
                 main.post(() -> {
-                    setBusy(false, confirmed ? label + " 已确认" : label + " 应用超时");
-                    if (confirmed) loadControlStatus();
+                    if (confirmed) {
+                        String message = label + " 已确认";
+                        if (onConfirmed != null) onConfirmed.run();
+                        setBusy(false, message);
+                        finishAction(OP_SETTING, true, message);
+                        loadControlStatus();
+                    } else {
+                        String message = label + " 未确认（当前="
+                                + (lastObserved.isEmpty() ? "未知" : lastObserved) + "）";
+                        if (onFailure != null) onFailure.run();
+                        setBusy(false, message);
+                        finishAction(OP_SETTING, false, message);
+                        loadControlStatus();
+                    }
                 });
             } catch (Exception e) {
-                main.post(() -> setBusy(false, label + " 失败：" + e.getMessage()));
+                String message = label + " 失败：" + friendlyError(e);
+                main.post(() -> {
+                    if (onFailure != null) onFailure.run();
+                    setBusy(false, message);
+                    finishAction(OP_SETTING, false, message);
+                });
             }
         });
     }
@@ -1390,11 +1792,25 @@ public class ControlActivity extends Activity {
                 if (bad > 0) NoticeBar.show(ControlActivity.this, "IP 纯净度有 " + bad + " 个命中，点击查看");
             });
         });
-        runSiteProbes();
+        runSiteProbes(false);
     }
 
     private void runSiteProbes() {
-        if (!siteInFlight.compareAndSet(false, true)) return;
+        runSiteProbes(true);
+    }
+
+    private void runSiteProbes(boolean userInitiated) {
+        if (!siteInFlight.compareAndSet(false, true)) {
+            if (userInitiated) {
+                Toast.makeText(this, "站点检测正在进行中…", Toast.LENGTH_SHORT).show();
+                feedbackBar.showRunning(sitesStatus.getText().toString());
+            }
+            return;
+        }
+        TextView siteButton = findViewById(R.id.siteTestButton);
+        siteButton.setEnabled(false);
+        siteButton.setAlpha(0.5f);
+        siteButton.setText("检测中…");
         sitesStatus.setText("正在检测 GitHub / Google / YouTube / HuggingFace…");
         sitesStatus.setTextColor(ThemeManager.muted(this));
         sitesContainer.removeAllViews();
@@ -1414,14 +1830,25 @@ public class ControlActivity extends Activity {
                     row.setPadding(0, dp(5), 0, dp(5));
                     sitesContainer.addView(row);
                 }
-                sitesStatus.setText(ok + "/" + sites.size() + " 个站点可达");
+                String message = ok + "/" + sites.size() + " 个站点可达";
+                sitesStatus.setText(message);
+                siteButton.setEnabled(!busy);
+                siteButton.setAlpha(busy ? 0.5f : 1f);
+                siteButton.setText("独立检测站点");
+                if (userInitiated) {
+                    Toast.makeText(this, "站点检测完成：" + message, Toast.LENGTH_SHORT).show();
+                    if (!feedback.isAnyRunning()) feedbackBar.showSuccess("站点检测完成：" + message);
+                }
             });
         });
     }
 
     private void showPuritySources() {
         if (puritySources.isEmpty()) {
-            statusText.setText("尚未完成 IP 纯净度检测");
+            String message = "尚未完成 IP 纯净度检测";
+            statusText.setText(message);
+            Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+            if (!feedback.isAnyRunning()) feedbackBar.showInfo(message);
             return;
         }
         Dialog dialog = new Dialog(this);
@@ -1463,19 +1890,25 @@ public class ControlActivity extends Activity {
 
     private void checkLeak() {
         if (control == null || !control.isConfigured()) {
-            statusText.setText("请先配置 LeakGuard 控制端（8081）");
+            announceFailure("请先配置 LeakGuard 控制端（8081）");
             return;
         }
-        if (!checkInFlight.compareAndSet(false, true)) return;
+        if (!checkInFlight.compareAndSet(false, true)) {
+            showBusyNotice();
+            return;
+        }
+        String running = "正在检测 IP / DNS 泄漏…";
+        if (!beginAction(OP_LEAK_CHECK, running)) {
+            checkInFlight.set(false);
+            return;
+        }
         TextView checkButton = findViewById(R.id.checkButton);
-        checkButton.setEnabled(false);
         checkButton.setText("检测中…");
-        statusText.setText("检测中…");
+        setBusy(true, running);
         executor.execute(() -> {
             try {
                 JSONObject j = control.check();
                 main.post(() -> {
-                    statusText.setText("检测完成");
                     String ip = j.optString("ip", "");
                     String loc = j.optString("loc", "");
                     String dns = j.optString("dns_txt", "");
@@ -1485,17 +1918,21 @@ public class ControlActivity extends Activity {
                     ipText.setText(lastIpDisplay);
                     dnsText.setText(lastDnsDisplay);
                     checkInFlight.set(false);
-                    checkButton.setEnabled(true);
                     checkButton.setText("检测");
+                    String message = "泄漏检测完成" + (ip.isEmpty() ? "" : "：IP " + ip
+                            + (loc.isEmpty() ? "" : " " + loc));
+                    setBusy(false, message);
+                    finishAction(OP_LEAK_CHECK, true, message);
                     loadControlStatus();
                     startLocalDiagnostics(ip);
                 });
             } catch (Exception e) {
                 main.post(() -> {
-                    statusText.setText("检测失败：" + e.getMessage());
                     checkInFlight.set(false);
-                    checkButton.setEnabled(true);
                     checkButton.setText("检测");
+                    String message = "泄漏检测失败：" + friendlyError(e);
+                    setBusy(false, message);
+                    finishAction(OP_LEAK_CHECK, false, message);
                 });
             }
         });
@@ -1503,19 +1940,58 @@ public class ControlActivity extends Activity {
 
     private void controlAction(String action, String label) {
         if (control == null || !control.isConfigured()) {
-            statusText.setText("请先配置 LeakGuard 控制端（8081）");
+            announceFailure("请先配置 LeakGuard 控制端（8081）");
             return;
         }
-        statusText.setText(label);
+        boolean block = "block".equals(action);
+        String running = "正在执行：" + label + "…";
+        if (!beginAction(OP_LEAK_ACTION, running)) return;
+        setBusy(true, running);
         executor.execute(() -> {
             try {
                 control.action(action);
+                boolean confirmed = false;
+                String detail = "";
+                JSONObject lastStatus = null;
+                for (int i = 0; i < 8; i++) {
+                    try {
+                        JSONObject s = control.status();
+                        lastStatus = s;
+                        boolean blocked = s.optBoolean("blocked", false);
+                        detail = "blocked=" + blocked + " · 状态=" + s.optString("leak_state", "");
+                        if (block ? blocked : !blocked) {
+                            confirmed = true;
+                            break;
+                        }
+                    } catch (Exception ignored) {
+                    }
+                    Thread.sleep(700);
+                }
+                final boolean ok = confirmed;
+                final String finalDetail = detail;
+                final JSONObject finalStatus = lastStatus;
                 main.post(() -> {
-                    statusText.setText(label + " 已请求");
-                    loadControlStatus();
+                    if (ok) {
+                        String state = finalStatus == null ? "—" : finalStatus.optString("leak_state", "—");
+                        String message = label + "（已读回确认：状态 " + state + "）";
+                        setBusy(false, message);
+                        finishAction(OP_LEAK_ACTION, true, message);
+                        if (finalStatus != null) applyStatusToUi(finalStatus);
+                        else loadControlStatus();
+                    } else {
+                        String message = label + " 已发送，但状态未确认（"
+                                + (finalDetail.isEmpty() ? "无读回" : finalDetail) + "）";
+                        setBusy(false, message);
+                        finishAction(OP_LEAK_ACTION, false, message);
+                        loadControlStatus();
+                    }
                 });
             } catch (Exception e) {
-                main.post(() -> statusText.setText(label + " 失败：" + e.getMessage()));
+                String message = label + " 失败：" + friendlyError(e);
+                main.post(() -> {
+                    setBusy(false, message);
+                    finishAction(OP_LEAK_ACTION, false, message);
+                });
             }
         });
     }
@@ -1577,6 +2053,7 @@ public class ControlActivity extends Activity {
     @Override
     protected void onDestroy() {
         executor.shutdownNow();
+        scanExecutor.shutdownNow();
         diagnosticsExecutor.shutdownNow();
         dismissRunModeProgress();
         super.onDestroy();

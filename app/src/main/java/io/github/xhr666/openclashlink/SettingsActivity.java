@@ -42,6 +42,7 @@ public class SettingsActivity extends Activity {
     private TextView logAnr;
     private TextView logRuntime;
     private TextView logCrash;
+    private FeedbackBar feedbackBar;
     private String releaseUrl = REPO + "/releases";
     private String pendingExportType;
     private String pendingExportContent;
@@ -58,6 +59,7 @@ public class SettingsActivity extends Activity {
         Ui.applyInsets(this, findViewById(R.id.settingsRoot));
         ThemeManager.applyViewTheme(this, findViewById(R.id.settingsRoot));
         updateStatus = findViewById(R.id.updateStatus);
+        feedbackBar = findViewById(R.id.feedbackBar);
         logAnr = findViewById(R.id.logAnr);
         logRuntime = findViewById(R.id.logRuntime);
         logCrash = findViewById(R.id.logCrash);
@@ -72,9 +74,13 @@ public class SettingsActivity extends Activity {
         findViewById(R.id.checkUpdateButton).setOnClickListener(v -> checkUpdate());
         findViewById(R.id.overlayButton).setOnClickListener(v -> {
             try {
+                Toast.makeText(this, "正在打开系统悬浮窗权限设置…", Toast.LENGTH_SHORT).show();
                 startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                         Uri.parse("package:" + getPackageName())));
-            } catch (Exception ignored) {
+            } catch (Exception e) {
+                String message = "无法打开系统悬浮窗设置：" + e.getMessage();
+                Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+                feedbackBar.showFailure(message);
             }
         });
         findViewById(R.id.githubButton).setOnClickListener(v -> open(releaseUrl));
@@ -89,24 +95,34 @@ public class SettingsActivity extends Activity {
             else startService(preview);
             moveTaskToBack(true);
             NoticeBar.show(this, "已发送悬浮提醒，切换到其他应用查看");
+            feedbackBar.showInfo("已发送悬浮提醒，切换到其他应用查看");
         });
         findViewById(R.id.clearLogsButton).setOnClickListener(v -> {
             AppLog.clearAll();
             refreshLogSummaries();
             NoticeBar.show(this, "日志已清空");
+            feedbackBar.showSuccess("日志已清空");
         });
         findViewById(R.id.clearCacheButton).setOnClickListener(v -> {
             deleteTree(getCacheDir());
             NoticeBar.show(this, "应用缓存已清理");
+            feedbackBar.showSuccess("应用缓存已清理");
         });
         logAnr.setOnClickListener(v -> showLogSheet(AppLog.ANR));
         logRuntime.setOnClickListener(v -> showLogSheet(AppLog.RUNTIME));
         logCrash.setOnClickListener(v -> showLogSheet(AppLog.CRASH));
-        findViewById(R.id.themeSystem).setOnClickListener(v -> ThemeManager.setMode(this, ThemeManager.SYSTEM));
-        findViewById(R.id.themeLight).setOnClickListener(v -> ThemeManager.setMode(this, ThemeManager.LIGHT));
-        findViewById(R.id.themeDark).setOnClickListener(v -> ThemeManager.setMode(this, ThemeManager.DARK));
+        findViewById(R.id.themeSystem).setOnClickListener(v -> selectTheme(ThemeManager.SYSTEM));
+        findViewById(R.id.themeLight).setOnClickListener(v -> selectTheme(ThemeManager.LIGHT));
+        findViewById(R.id.themeDark).setOnClickListener(v -> selectTheme(ThemeManager.DARK));
         refreshLogSummaries();
         refreshThemeSelection();
+    }
+
+    private void selectTheme(int mode) {
+        String name = mode == ThemeManager.LIGHT ? "亮色"
+                : mode == ThemeManager.DARK ? "暗色" : "跟随系统";
+        Toast.makeText(getApplicationContext(), "主题已切换：" + name, Toast.LENGTH_SHORT).show();
+        ThemeManager.setMode(this, mode);
     }
 
     @Override
@@ -294,6 +310,7 @@ public class SettingsActivity extends Activity {
 
     private void checkUpdate() {
         updateStatus.setText("正在检查…");
+        feedbackBar.showRunning("正在检查更新…");
         findViewById(R.id.checkUpdateButton).setEnabled(false);
         executor.execute(() -> {
             String msg = "检查失败";
@@ -331,6 +348,12 @@ public class SettingsActivity extends Activity {
             runOnUiThread(() -> {
                 updateStatus.setText(finalMsg);
                 findViewById(R.id.checkUpdateButton).setEnabled(true);
+                if (finalMsg.startsWith("检查失败")) {
+                    feedbackBar.showFailure(finalMsg);
+                    Toast.makeText(this, finalMsg, Toast.LENGTH_LONG).show();
+                } else {
+                    feedbackBar.showSuccess(finalMsg);
+                }
             });
         });
     }
@@ -345,7 +368,10 @@ public class SettingsActivity extends Activity {
     private void open(String url) {
         try {
             startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            String message = "无法打开链接：" + e.getMessage();
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+            feedbackBar.showFailure(message);
         }
     }
 

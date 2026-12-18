@@ -13,6 +13,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -36,6 +37,9 @@ public class AclActivity extends Activity {
     private JSONObject data;
     private final Set<String> selected = new LinkedHashSet<>();
     private final List<String> allIps = new ArrayList<>();
+    private FeedbackBar feedbackBar;
+    private Button saveButton;
+    private boolean busy = false;
 
     @Override
     protected void attachBaseContext(Context base) {
@@ -72,6 +76,10 @@ public class AclActivity extends Activity {
         title.setPadding(Ui.dp(this, 4), 0, 0, 0);
         header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         root.addView(header);
+
+        feedbackBar = new FeedbackBar(this);
+        root.addView(feedbackBar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         TextView intro = new TextView(this);
         intro.setText("选择哪些设备绕过代理（黑名单），或只让名单设备走代理（白名单）。");
@@ -110,20 +118,20 @@ public class AclActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1);
         root.addView(scroll, slp);
 
-        Button save = new Button(this);
-        save.setText("保存并重启 OpenClash");
-        save.setAllCaps(false);
-        save.setStateListAnimator(null);
-        save.setElevation(0);
-        save.setTextColor(Color.WHITE);
-        save.setTextSize(15);
-        save.setBackgroundResource(R.drawable.bg_primary);
-        save.setOnClickListener(v -> save());
+        saveButton = new Button(this);
+        saveButton.setText("保存并重启 OpenClash");
+        saveButton.setAllCaps(false);
+        saveButton.setStateListAnimator(null);
+        saveButton.setElevation(0);
+        saveButton.setTextColor(Color.WHITE);
+        saveButton.setTextSize(15);
+        saveButton.setBackgroundResource(R.drawable.bg_primary);
+        saveButton.setOnClickListener(v -> save());
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 52));
         blp.topMargin = Ui.dp(this, 10);
         blp.bottomMargin = Ui.dp(this, 48);
-        root.addView(save, blp);
+        root.addView(saveButton, blp);
 
         setContentView(root);
         Ui.applyInsets(this, root);
@@ -147,6 +155,7 @@ public class AclActivity extends Activity {
     }
 
     private void load() {
+        feedbackBar.showRunning("正在读取设备列表…");
         executor.execute(() -> {
             try {
                 JSONObject d = new ControlClient(profile.controlUrl, profile.controlToken).aclGet();
@@ -164,9 +173,15 @@ public class AclActivity extends Activity {
                         selected.add(ip);
                     }
                     render();
+                    feedbackBar.showSuccess("设备列表已读取");
                 });
             } catch (Exception e) {
-                runOnUiThread(() -> status.setText("读取失败：" + friendly(e)));
+                runOnUiThread(() -> {
+                    String message = "读取失败：" + friendly(e);
+                    status.setText(message);
+                    feedbackBar.showFailure(message);
+                    Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+                });
             }
         });
     }
@@ -178,6 +193,10 @@ public class AclActivity extends Activity {
     }
 
     private void switchMode(String m) {
+        if (busy) {
+            Toast.makeText(this, "正在保存中，请稍候", Toast.LENGTH_SHORT).show();
+            return;
+        }
         if (m.equals(mode)) return;
         mode = m;
         selected.clear();
@@ -187,6 +206,7 @@ public class AclActivity extends Activity {
             }
         }
         render();
+        feedbackBar.showInfo("模式：" + ("black".equals(mode) ? "黑名单（这些设备直连）" : "白名单（仅这些设备走代理）"));
     }
 
     private void render() {
@@ -221,6 +241,10 @@ public class AclActivity extends Activity {
             text.setTextSize(13);
             text.setClickable(true);
             text.setOnClickListener(v -> {
+                if (busy) {
+                    Toast.makeText(this, "正在保存中，请稍候", Toast.LENGTH_SHORT).show();
+                    return;
+                }
                 if (selected.contains(ip)) selected.remove(ip);
                 else selected.add(ip);
                 render();
@@ -238,25 +262,49 @@ public class AclActivity extends Activity {
     }
 
     private void save() {
+        if (busy) {
+            Toast.makeText(this, "正在保存中，请稍候", Toast.LENGTH_SHORT).show();
+            return;
+        }
         if (data == null) {
             status.setText("设备列表还没加载完");
+            feedbackBar.showFailure("设备列表还没加载完，请等待读取完成或重试");
             return;
         }
         String csv = TextUtils.join(",", selected);
         String blackIps = "black".equals(mode) ? csv : join(data.optJSONArray("black_ips"));
         String whiteIps = "white".equals(mode) ? csv : join(data.optJSONArray("white_ips"));
         status.setText("正在保存…");
+        busy = true;
+        saveButton.setEnabled(false);
+        saveButton.setAlpha(0.5f);
+        saveButton.setText("保存中…");
+        feedbackBar.showRunning("正在保存设备分流并重启 OpenClash…");
         executor.execute(() -> {
             try {
                 new ControlClient(profile.controlUrl, profile.controlToken)
                         .aclSet(mode, blackIps, join(data.optJSONArray("black_macs")),
                                 whiteIps, join(data.optJSONArray("white_macs")));
                 runOnUiThread(() -> {
+                    busy = false;
+                    saveButton.setEnabled(true);
+                    saveButton.setAlpha(1f);
+                    saveButton.setText("保存并重启 OpenClash");
                     status.setText("已保存；OpenClash 正在重启");
                     NoticeBar.show(this, "设备分流已保存");
+                    feedbackBar.showSuccess("设备分流已保存；OpenClash 正在重启");
                 });
             } catch (Exception e) {
-                runOnUiThread(() -> status.setText("保存失败：" + friendly(e)));
+                runOnUiThread(() -> {
+                    busy = false;
+                    saveButton.setEnabled(true);
+                    saveButton.setAlpha(1f);
+                    saveButton.setText("保存并重启 OpenClash");
+                    String message = "保存失败：" + friendly(e);
+                    status.setText(message);
+                    feedbackBar.showFailure(message);
+                    Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+                });
             }
         });
     }

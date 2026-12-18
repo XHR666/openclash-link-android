@@ -60,6 +60,7 @@ public class VpsConfigActivity extends Activity {
     private TextView status;
     private TextView logView;
     private EditText yamlInput;
+    private FeedbackBar feedbackBar;
 
     private final int[] actionIds = {
             R.id.vpsLoad, R.id.vpsValidate, R.id.vpsSave, R.id.vpsRollback,
@@ -82,6 +83,7 @@ public class VpsConfigActivity extends Activity {
 
         status = findViewById(R.id.vpsStatus);
         logView = findViewById(R.id.vpsLog);
+        feedbackBar = findViewById(R.id.feedbackBar);
         protocol = findViewById(R.id.vpsProtocol);
         modeGroup = findViewById(R.id.vpsModeGroup);
         modeForm = findViewById(R.id.vpsModeForm);
@@ -222,7 +224,7 @@ public class VpsConfigActivity extends Activity {
 
     private void loadConfig() {
         if (busy || control == null) return;
-        setBusy(true);
+        startBusy("正在读取 VPS 配置…");
         appendLog("读取当前 VPS provider 与 VPS-Select 状态…");
         executor.execute(() -> {
             try {
@@ -233,6 +235,7 @@ public class VpsConfigActivity extends Activity {
                     showState(o);
                     appendLog("已读取当前 VPS 配置与状态");
                     setBusy(false);
+                    feedbackBar.showSuccess("已读取 VPS 配置");
                 });
             } catch (Exception e) {
                 failOnUi("读取失败", e, false);
@@ -241,8 +244,13 @@ public class VpsConfigActivity extends Activity {
     }
 
     private void refreshStatus() {
+        refreshStatus(true);
+    }
+
+    private void refreshStatus(boolean announce) {
         if (busy || control == null) return;
-        setBusy(true);
+        if (announce) startBusy("正在刷新 VPS 状态…");
+        else setBusy(true);
         executor.execute(() -> {
             try {
                 JSONObject o = control.vpsStatus();
@@ -250,9 +258,15 @@ public class VpsConfigActivity extends Activity {
                     showState(o);
                     appendLog("状态已刷新");
                     setBusy(false);
+                    if (announce) feedbackBar.showSuccess("VPS 状态已刷新");
                 });
             } catch (Exception e) {
-                failOnUi("刷新状态失败", e, false);
+                if (announce) failOnUi("刷新状态失败", e, false);
+                else runOnUiThread(() -> {
+                    String msg = e.getMessage() == null ? e.toString() : e.getMessage();
+                    appendLog("刷新状态失败: " + msg);
+                    setBusy(false);
+                });
             }
         });
     }
@@ -265,9 +279,10 @@ public class VpsConfigActivity extends Activity {
         } catch (Exception e) {
             appendLog("校验前检查失败: " + e.getMessage());
             toast(e.getMessage());
+            feedbackBar.showFailure("校验前检查失败：" + e.getMessage());
             return;
         }
-        setBusy(true);
+        startBusy("正在校验 YAML（不会修改路由器）…");
         appendLog("校验 YAML（不会修改路由器）…");
         executor.execute(() -> {
             try {
@@ -277,6 +292,7 @@ public class VpsConfigActivity extends Activity {
                     appendLog("Mihomo 校验通过（尚未保存）");
                     toast("校验通过（尚未保存）");
                     setBusy(false);
+                    feedbackBar.showSuccess("Mihomo 校验通过（尚未保存）");
                 });
             } catch (Exception e) {
                 failOnUi("校验失败", e, false);
@@ -292,6 +308,7 @@ public class VpsConfigActivity extends Activity {
         } catch (Exception e) {
             appendLog("保存前检查失败: " + e.getMessage());
             toast(e.getMessage());
+            feedbackBar.showFailure("保存前检查失败：" + e.getMessage());
             return;
         }
         new AlertDialog.Builder(this)
@@ -303,7 +320,7 @@ public class VpsConfigActivity extends Activity {
     }
 
     private void saveConfig(String yaml) {
-        setBusy(true);
+        startBusy("正在保存 VPS 配置（备份 → 校验 → 重启 → 核对）…");
         appendLog("保存 YAML → 备份 → 校验 → 重启 → 核对 VPS-Select…");
         executor.execute(() -> {
             try {
@@ -314,6 +331,7 @@ public class VpsConfigActivity extends Activity {
                     appendLog("保存成功：VPS-Select 已由路由器 API 核对");
                     toast("已保存，VPS-Select 已生效");
                     setBusy(false);
+                    feedbackBar.showSuccess("VPS 配置已保存，VPS-Select 已生效");
                 });
             } catch (Exception e) {
                 failOnUi("保存失败", e, true);
@@ -332,7 +350,7 @@ public class VpsConfigActivity extends Activity {
     }
 
     private void rollback() {
-        setBusy(true);
+        startBusy("正在回滚到上一个 VPS 备份…");
         appendLog("回滚到上一个 VPS provider 备份…");
         executor.execute(() -> {
             try {
@@ -343,6 +361,7 @@ public class VpsConfigActivity extends Activity {
                     appendLog("回滚成功，VPS-Select 已由 API 核对");
                     toast("已回滚");
                     setBusy(false);
+                    feedbackBar.showSuccess("已回滚到上一个 VPS 备份");
                 });
             } catch (Exception e) {
                 failOnUi("回滚失败", e, true);
@@ -378,9 +397,11 @@ public class VpsConfigActivity extends Activity {
             modeYaml.setChecked(true);
             appendLog("已导入 YAML 文件（尚未保存）：" + uri.getLastPathSegment());
             toast("已导入，请校验后再保存");
+            feedbackBar.showSuccess("已导入 YAML，请校验后再保存");
         } catch (Exception e) {
             appendLog("导入失败: " + e.getMessage());
             toast("导入失败: " + e.getMessage());
+            feedbackBar.showFailure("导入失败：" + e.getMessage());
         }
     }
 
@@ -415,8 +436,9 @@ public class VpsConfigActivity extends Activity {
             appendLog(label + ": " + msg);
             status.setText(label + "：" + (msg.length() > 200 ? msg.substring(0, 200) : msg));
             toast(label + "，详见日志");
+            feedbackBar.showFailure(label + "：" + (msg.length() > 160 ? msg.substring(0, 160) : msg));
             setBusy(false);
-            if (refreshAfter && control != null) refreshStatus();
+            if (refreshAfter && control != null) refreshStatus(false);
         });
     }
 
@@ -432,6 +454,11 @@ public class VpsConfigActivity extends Activity {
         modeGroup.setEnabled(!value);
         protocol.setEnabled(!value);
         if (value) status.setText("处理中，请稍候…");
+    }
+
+    private void startBusy(String runningMessage) {
+        setBusy(true);
+        feedbackBar.showRunning(runningMessage);
     }
 
     private void appendLog(String message) {

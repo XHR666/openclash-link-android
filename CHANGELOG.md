@@ -1,5 +1,115 @@
 # Changelog
 
+## 3.0.0-alpha3 — Continuous AWG timer, FlowRow protocol wizard, encrypted Airport subscriptions, LeakGuard status bar & security hardening
+
+- **Continuous AWG Handshake Ticker**:
+  - Replaced polling-jumpy handshake age display with an isolated 1-second local ticker
+    (`AwgHandshakeTickerRow`) anchored to `SystemClock.elapsedRealtime()` on every router sync,
+    so seconds advance smoothly (`12s -> 13s -> 14s...`) between 4-second router polls.
+- **UI Layout, Protocol Wizard & Mandatory Switch Confirmations**:
+  - Added compact button padding (`CompactButtonPadding` / `TightButtonPadding`) and single-line
+    labels (`SingleLineLabel`) across Style A, Style B, Settings, Profiles, and Kernel Config
+    screens so short Chinese button labels never wrap awkwardly onto two lines.
+  - Replaced the cramped 5-chip `Row` in the OpenClash VPS Protocol Wizard with a responsive
+    `FlowRow` showing all 5 protocols in full (`Hysteria2`, `VLESS-Reality`, `Trojan`,
+    `WireGuard`, `AmneziaWG`), and split AWG `S1–S4` fields into clean 2-column rows.
+  - Added mandatory two-step confirmation dialogs (`TwoStepConfirmDialog`) for all mode switches
+    (AWG / Hy2 / Airport / Direct), rollback, AWG profile switching & deletion, VPS rollback,
+    Airport deletion, router config switching, and MTU writes.
+- **Airport Subscription Upgrades (Full UA, AES/AGE Decryption & Auto-Update Interval)**:
+  - Upgraded Add & Edit Airport dialog (`AirportEditorDialog`) and router `oc-airport-manager`
+    to default to full User-Agent `ClashMeta/1.19.33; mihomo/1.19.33` (with quick presets),
+    configurable auto-update interval defaulting to `1d` (`86400s`, synced to router crontab),
+    optional **AGE decryption secret key** (decrypted natively via Mihomo `clash age decrypt` +
+    automatic `X-Age-Public-Key` header), and optional **AES decryption password** (`openssl`).
+  - Decryption keys and subscription URLs are stored `chmod 600` on router and are **never**
+    returned in `airport_list` responses (`has_aes_key` / `has_age_key` booleans only).
+- **LeakGuard Persistent Status-Bar Notification & Android 13–16 Permission Flow**:
+  - Turning on status-bar persistent monitoring now automatically requests runtime
+    `POST_NOTIFICATIONS` permission on Android 13–16 and shows an explicit in-app cancellation
+    notice plus Settings shortcut if denied.
+  - Rewrote `LinkService` with dual channels (`openclash_link_status_v3` low-priority persistent
+    + `openclash_link_alert_v3` high-priority alerts), `specialUse|dataSync` FGS compatibility,
+    immediate foreground promotion in `onCreate`/`onStartCommand`, direct `PendingIntent.getActivity`
+    for "手动断网" (Android 12–16 trampoline compliance), zero `:9090` polling stalls in pure AWG
+    mode, and proper alert precedence for `AWG_DOWN` / `LEAK` / `MISMATCH`.
+- **Independent Security & Reliability Audit Fixes**:
+  - **Router**: Removed `/www/cgi-bin/oc` symlink (keeps control API strictly on LAN-only `:8081`);
+    added 2-stage Kernel AWG self-healing & evidence watchdog (`router/oc-awg-watchdog`, cron-driven:
+    WAN reachability guard → 3-failure threshold → conntrack/transfer packet-delta capture → Stage 1
+    local UDP port rebind `awg set <if> listen-port 0` → Stage 2 `awg-router restart` fallback with
+    cooldown & backoff); fixed `leakguard` to classify stale `> 300s` AWG handshakes as `AWG_DOWN`;
+    added portable Base64 encoder fallback (`base64` → `ucode` → `openssl` → POSIX `od + awk`) so
+    `vps_get` / `vps_validate` work without `coreutils-base64`; applied `umask 077` and `mktemp`
+    across all companion scripts; moved WiFi backup from `/tmp` to `0600` `/etc/config/.wireless.bak.oclink`;
+    fixed `awk -v` header injection via `ENVIRON`, BusyBox `dd` POST truncation via `head -c`,
+    BusyBox `grep -c` `"0\n0"` via `awk`, full RFC 3986 UTF-8 URL decoding, UCI `dashboard_password`
+    lookup, `--proto =http,https` curl lock, and DNS hijack reload on `direct -> hy2/airport`.
+  - **CI & Mutation Gates**: Added GitHub Actions CI (`.github/workflows/ci.yml`), generic R14
+    secret/hygiene/contract gate (`scripts/check_hygiene.py`), 17 LeakGuard + 12 Router Suite +
+    8 Router R1/R2 Mutants, and 41 Android unit tests + 4 Android R1/R2 Mutants.
+  - **Android**: Retained `AppStateHolder` via `AndroidViewModel` across configuration changes;
+    fixed two-way `HorizontalPager` tab sync; fixed `ModeSwitchProgressDialog` deadlock on
+    transient poll errors/timeouts; disabled Save in ACL/GuardList dialogs while loading to prevent
+    accidental list wipes; moved log I/O off the main thread; fixed `NodeScanner` timeout hangs
+    and `ControlClient` query parameters/connection leaks.
+
+## 3.0.0-alpha2 — Release signing, 120Hz predictive back, zero hardcoded markers & integrated kernel config
+
+- **Release Signing & Smoothness**:
+  - Built release-signed APK (`versionCode=33`) using the project's existing release keystore so
+    users can upgrade in-place over previous releases without uninstalling.
+  - Enabled `android:enableOnBackInvokedCallback="true"` and implemented GPU-accelerated
+    finger-tracking predictive swipe-back (`PredictiveBackOverlay` via `PredictiveBackHandler` +
+    `graphicsLayer`) across Settings, Profiles, Kernel Config, and non-home tabs.
+  - Replaced tab `AnimatedContent` teardown with `HorizontalPager(beyondViewportPageCount = 1)`
+    for finger-tracking tab swipes, removed per-card `animateContentSize()` scroll jank, added
+    `@Immutable` / `@Stable` annotations, isolated live speed telemetry recompositions, and added
+    a smooth spring sliding capsule for Style A ↔ Style B switching.
+- **Zero Hardcoded Device Markers & Guided Pairing**:
+  - Scrubbed all device/environment-specific literals (router model names, personal LAN/tunnel IPs,
+    storage sizes, AWG obfuscation presets) across Android and router companion scripts; router
+    APIs now dynamically discover LAN/WAN/WiFi/network interfaces on any OpenWrt device.
+  - Added one-tap LAN WiFi gateway auto-detection (`ConnectivityManager`) and an expandable
+    in-app Setup Guide with copyable OpenWrt SSH commands inside Add/Edit Router and AWG forms.
+- **Integrated Kernel & Core Configuration Center (`router_kernel_get` / `router_kernel_set`)**:
+  - Added unified mobile management for Firewall Flow Offloading (SW/HW), FullCone NAT,
+    SYN Flood, LAN DNS Hijack, Kernel AmneziaWG module status / live MTU / full AWG 2.0
+    obfuscation parameters (`S1–S4`, `H1–H4`, `Keepalive`), OpenClash / Mihomo core version &
+    UCI switches (`en_mode`, `stack_type`, `china_ip_route`, `enable_udp_proxy`, IPv6, Geo files,
+    ports), Linux sysctl (`tcp_congestion_control`, `nf_conntrack_max`), and Dnsmasq settings.
+
+## 3.0.0-alpha1 — Jetpack Compose dual-style UI, v2 control API, 4-way mode manager & read-only LeakGuard
+
+- **Android UI/UX Rewrite (Kotlin + Jetpack Compose + Material 3)**:
+  - Unified dual-style app with instant toggle between **Style A (OpenClash Concise)**
+    and **Style B (OpenWrt Full Mobile Manager)**.
+  - Responsive Phone BottomBar / Tablet NavigationRail, SignalCard visual hierarchy,
+    live throughput sparkline, circular system gauges, light/dark/system themes,
+    5 accent palettes, comfortable/compact density, large font & reduce motion toggles.
+  - Migrated all control API authentication to `Authorization: Bearer <token>` header.
+  - Fixed profile pairing in pure Kernel AWG mode (no longer blocks when OpenClash `:9090`
+    is stopped) and registered `VpsConfigActivity` in `AndroidManifest.xml`.
+  - Notification "Block" action now opens the app's 2-step confirmation dialog instead of
+    blindly dropping traffic on a single tap.
+  - Added Settings controls for LeakGuard auto-check interval (`5–3600s`) and auto-check toggle.
+- **Router Companion v2 (`router/`)**:
+  - Added modular `oc-mode-manager` (`awg` / `hy2` / `airport` / `direct` + optional
+    `tun`/`mixed` compatibility), `flock` locking, atomic config snapshot, async task
+    polling, read-back verification, auto-rollback, and fw4 LAN port-53 DNS redirect.
+  - Added `oc-awg-manager` (multi-profile Kernel AWG VPS manager; never exposes PrivateKey),
+    `oc-airport-manager` (multi-source Airport subscriptions with masked URLs and Mihomo
+    validation), and `oc-openwrt.sh` (13 read-only + 4 guarded write Style B endpoints).
+  - Upgraded `leakguard` to default read-only health check & alerting (`AUTO_BLOCK=0`)
+    across all 4 modes; manual block strictly requires `confirm=1`.
+  - Updated `install.sh` to configure a dedicated LAN-only `uhttpd.oclink` (`:8081`)
+    without disturbing `:80` LuCI.
+- **Testing & Mutation Verification**:
+  - Expanded Android unit tests to 40 tests (including `RouterApiV2Test`) plus isolated
+    R1/R2 mutation verification (`scripts/test_android_mutations.py`).
+  - Expanded router offline tests to 16 LeakGuard assertions + 9 control/mode/security
+    assertions + 4 isolated R1/R2 mutation checks (`router/test_router_suite.sh`).
+
 ## 2.0.1-beta15 — operation feedback and keyless ipleak diagnostics
 
 - Added a shared in-layout feedback bar (`FeedbackBar`) backed by a pure

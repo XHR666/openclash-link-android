@@ -1,7 +1,7 @@
 # OpenClash Link 2.0.1 Beta 6
 
 - Direct DNS now uses upstream WAN DHCP resolvers instead of `223.5.5.5`.
-  Verified whoer resolves to Cloudflare `198.51.100.223` and the HTTP path is
+  Verified whoer resolves to the expected Cloudflare edge IP and the HTTP path is
   reachable (the site may return 403 to HEAD probes).
 - Light theme: all dynamic card/status colors use the theme mapper; group
   headers, empty rows, latency and leak status no longer stay dark.

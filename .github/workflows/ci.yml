@@ -1,0 +1,58 @@
+name: CI Gates
+
+on:
+  push:
+    branches: [ master, main, "feat/**" ]
+  pull_request:
+    branches: [ master, main ]
+
+jobs:
+  hygiene-and-router-gates:
+    name: Hygiene, Contract & Router Tests (incl. R1/R2 Mutations)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run R14 hygiene, shell syntax & API contract gate
+        run: python3 scripts/check_hygiene.py
+
+      - name: Run LeakGuard V2 offline state-machine tests
+        run: sh router/test_leakguard.sh
+
+      - name: Run Router Control Suite & 8 R1/R2 mutation self-verifications
+        run: sh router/test_router_suite.sh
+
+  android-tests-and-mutations:
+    name: Android Unit Tests, Lint & R1/R2 Mutations
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run Android unit tests, Debug build & Lint
+        run: ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --no-daemon --max-workers=2
+
+      - name: Verify JUnit test count (anti-fake-green)
+        run: |
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          total = failed = errors = 0
+          for f in sorted(glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml")):
+              r = ET.parse(f).getroot()
+              total += int(r.attrib.get("tests", 0))
+              failed += int(r.attrib.get("failures", 0))
+              errors += int(r.attrib.get("errors", 0))
+          print(f"JUnit summary: total={total}, failures={failed}, errors={errors}")
+          assert total >= 41 and failed == 0 and errors == 0
+          PY
+
+      - name: Run Android R1/R2 mutation self-verification
+        run: python3 scripts/test_android_mutations.py

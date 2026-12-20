@@ -56,7 +56,7 @@ public class ProfileEditActivity extends Activity {
         Ui.primary(testSave);
 
         name.setText(profile.name);
-        controllerUrl.setText(profile.controllerUrl.isEmpty() ? "http://192.168.1.1:9090" : profile.controllerUrl);
+        controllerUrl.setText(profile.controllerUrl);
         controllerSecret.setText(profile.controllerSecret);
         controlUrl.setText(profile.controlUrl);
         controlToken.setText(profile.controlToken);

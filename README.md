@@ -2,9 +2,10 @@
 
 [English](#english) · [简体中文](#简体中文)
 
-An independent Android controller and leak guard for a self-hosted
-**OpenClash / Mihomo** router. It is not affiliated with OpenClash, Mihomo,
-Proxly, AdGuard, or any proxy provider.
+An independent Android controller, OpenWrt mobile manager, and read-only leak
+guard for a self-hosted **OpenWrt + Kernel AmneziaWG + OpenClash / Mihomo**
+router. It is not affiliated with OpenWrt, OpenClash, Mihomo, AmneziaWG, or any
+proxy provider.
 
 ---
 
@@ -12,229 +13,114 @@ Proxly, AdGuard, or any proxy provider.
 
 ### What it is
 
-OpenClash Link is a native Android app (Java, no WebView UI) plus a small
-router-side control companion. The APK is a controller and diagnostics client;
-it is **not** a VPN client and does not bypass the router.
+OpenClash Link v3 is a native Android app (**Kotlin + Jetpack Compose + Material 3**,
+zero WebView UI) paired with a modular, LAN-only OpenWrt control companion
+(`router/`). The APK is a controller, OpenWrt manager, and diagnostics client;
+it is **not** a VPN client and never bypasses the router.
 
-Main features:
+Key capabilities:
 
-- Paired-router list and editable profiles.
-- Three-page control console: Overview, Nodes, Advanced.
-- Rule / Global / Direct mode and OpenClash run modes:
-  Enhanced, TUN, Mixed.
-- Live node/group selection and latency scan (scan never changes the node).
-- TUN switch with a real 55-second rollback countdown and watchdog.
-- Egress/DNS, WebRTC, STUN, keyless IP reputation, and multi-site probes.
-- Keyless ipleak.net egress / IP / domain / DNS resolver diagnostics with a
-  persistent 40-character session and a fresh label per DNS request.
-- Immediately visible running/success/failure feedback for control, settings,
-  subscription, VPS, ACL and LeakGuard actions, including node switching from
-  any control page.
-- Subscription read/update/write with usage and expiry, plus router config
-  listing/switching.
-- Foreground notification with speed, IP/DNS, single-instance check and
-  alerts; system overlay over other apps.
-- Light / dark / follow-system theme, ANR/runtime/crash logs, export/copy,
-  clear logs/cache.
-- OpenClash device ACL (black/white list) and LeakGuard device allow/block
-  lists.
+- **Dual-style UI in one app (instant toggle)**:
+  - **Style A (OpenClash Concise)**: Overview (4-way mode switcher + live sparkline
+    throughput + read-only LeakGuard card), Nodes (group/node selector + non-intrusive
+    latency scan + read-back verification), Channels (Multi-profile Kernel AWG VPS,
+    OpenClash VPS Provider, Multi-source Airport subscriptions, Configs), and Tools
+    (keyless ipleak.net, WebRTC/STUN, IP purity, multi-site probes, Router Ping,
+    ACL & Guard lists).
+  - **Style B (OpenWrt Mobile Manager)**: Dashboard (CPU/memory/temperature gauges,
+    storage mounts, backup snapshots, guarded reboot), Network (interfaces, DHCP/WiFi
+    clients, guarded WiFi editor), Routing/Firewall/DNS read-only audits, and
+    Services/Logs/Processes/Packages.
+  - Responsive layout: Bottom navigation bar on phones, NavigationRail on tablets/landscape.
+  - Theme engine: Light / Dark / Follow System, 5 accent palettes, Comfortable / Compact
+    density, Large Font toggle, Reduce Motion toggle, and Default Style preference.
+- **4-way Router Mode Manager (`oc-mode-manager`)**:
+  - Cleanly switches between **Kernel AWG**, **Pure Hysteria2** (OpenClash `VPS-Select`),
+    **Airport** (OpenClash `Airport-Select`), and **Direct** with `flock` serialization,
+    atomic UCI/config snapshot, asynchronous task progress polling, real read-back
+    verification, and automatic rollback on failure.
+  - Optional TUN (`fake-ip-tun`, gVisor stack) / Mixed compatibility modes for Hy2/Airport
+    (note: TUN adds router CPU overhead compared to Enhanced Redirect mode and is offered
+    strictly for compatibility, not speed).
+- **Read-Only LeakGuard by Default (`AUTO_BLOCK=0`)**:
+  - Works across **all four modes** (Kernel AWG handshake/egress/DNS, OpenClash Hy2/Airport,
+    Direct).
+  - Performs read-only health monitoring and alerting by default; **never** auto-blocks LAN
+    traffic unless explicitly enabled.
+  - Manual blocking requires an explicit user trigger **plus 2-step confirmation** (`confirm=1`
+    enforced both in the Android UI and in `oc-control.cgi`).
+  - Auto-check interval (`5–3600s`) and auto-check toggle are configurable in App Settings
+    and persisted to `/etc/leakguard.conf`.
+- **AWG-Compatible Pairing & Header Auth**:
+  - Uses `Authorization: Bearer <token>` (never appends tokens to query strings).
+  - Profile validation succeeds even when the router is running pure Kernel AWG and
+    OpenClash `:9090` is stopped.
 
 ### What is required
 
 | Component | Requirement |
 |---|---|
-| Phone/tablet | Android 8.0+ (`minSdk 26`); built against API 35 |
-| Router | OpenWrt with OpenClash / Mihomo installed |
-| OpenClash API | External controller reachable on the LAN, normally `:9090` |
-| Router companion | `router/` installed on the router and served by uhttpd CGI |
-| Control endpoint | Normally `http://<router>:8081/cgi-bin/oc` |
-| Optional | AdGuard Home on the router for the app's Direct-mode DNS switch |
+| Phone / Tablet | Android 8.0+ (`minSdk 26`), compiled against API 35 |
+| Router | OpenWrt / ImmortalWrt with `uhttpd`, `nftables`, optional `amneziawg` and/or OpenClash (Mihomo) |
+| Control Companion | `router/` installed on the router (`http://<router-lan-ip>:8081/cgi-bin/oc`) |
+| OpenClash API | External controller reachable on LAN (typically `:9090`, required only when OpenClash is running) |
 
-The app alone cannot pair successfully: profile validation checks both the
-OpenClash controller and the router control endpoint in `router/`.
+### User-Supplied VPS & Airport Channels
 
+No VPS node, private key, UUID, airport subscription URL, or server credential
+is bundled with this project:
 
-### VPS channel is user-supplied
+- **Kernel AWG VPS profiles** (`/etc/awg/profiles/`): manage multiple VPS profiles,
+  mask/omit private keys on read-back, verify handshake on activation, and auto-rollback
+  on failure.
+- **OpenClash VPS Provider** (`/etc/openclash/vps-nodes.yaml`): protocol form
+  (AmneziaWG, WireGuard, Hysteria2, VLESS-Reality, Trojan) or raw YAML with Mihomo
+  validation (`clash -t`) and rollback.
+- **Airport subscriptions** (`/etc/openclash/airports/`): manage multiple subscription
+  URLs (always masked on read-back), download/parse/validate before merging into
+  `Airport-Select` without overwriting `VPS-Select` or DNS rules.
 
-No VPS node, private key, UUID, or server credential is bundled with this
-project. Open **高级 → VPS 配置（用户自填）** in the app to add your own nodes:
-
-- Paste/import node YAML (a `proxies:` list, a bare list, or a full config whose
-  `proxies` section is extracted; multiple nodes are supported);
-- Or use the protocol form: **AmneziaWG** (2.0 form; 3.x via YAML), **WireGuard**,
-  **Hysteria2**, **VLESS-Reality**, and **Trojan**;
-- **校验** validates with Mihomo without changing the router; **保存** backs up,
-  validates, restarts OpenClash, and verifies `VPS-Select` via the API; a failed
-  restart/API check automatically rolls the provider back; **回滚** restores the
-  previous provider backup. Logs come from the router response.
-
-The router stores user nodes in the proxy-provider file
-`/etc/openclash/vps-nodes.yaml`; OpenClash rewrites the runtime path to
-`/etc/openclash/proxy_provider/vps-nodes.yaml`, and the backend mirrors both.
-`VPS-Select` uses the `vps-provider`; the initial file contains only the
-placeholder `VPS-待填写`. `Main-Select` remains `Airport-Select` /
-`VPS-Select`; `Airport-Select` and all rules/DNS are untouched. Use rule mode;
-`GLOBAL` is not needed. Existing routers must be migrated once with
-`router/vps-provider-init.sh` (the source `config.yaml` must contain
-`proxy-providers.vps-provider` and `VPS-Select` must `use` it). The `vps/`
-scripts are generic deployment helpers, not a hosted service or a bundled node.
-
-### Install the signed APK (end users)
-
-1. Open the [Releases](https://github.com/XHR666/openclash-link-android/releases)
-   page and download the APK from the latest release.
-   - Stable history starts at `v2.0.0`; newer 2.0.1 builds are currently beta.
-2. Allow installation from the browser/file manager if Android asks.
-3. Install the APK. The release APK is signed; do not install a re-signed
-   APK from an unknown mirror.
-4. Install the router companion first, then open the app and add the router.
-
-### Install the router companion (required)
-
-On a machine that can SSH to the router:
+### Install the router companion
 
 ```sh
-scp -r router root@192.168.1.1:/tmp/openclash-link-router
-ssh root@192.168.1.1 'sh /tmp/openclash-link-router/install.sh'
+tar -C router -czf - . | ssh root@<router-lan-ip> 'mkdir -p /tmp/oclink && tar -C /tmp/oclink -xzf - && sh /tmp/oclink/install.sh'
 ```
 
-The installer:
-
-- writes `/usr/sbin/leakguard` and `/etc/init.d/leakguard`;
-- creates `/etc/leakguard.conf`, token and device-list files if missing;
-- installs `oc-control.cgi` into the detected uhttpd document root
-  (`/www` or `/www-control`);
-- **does not start the daemon and does not alter nftables**.
-
-Read the token on the router (never commit or post it):
+The installer deploys `/usr/lib/oclink/`, `/usr/sbin/oc-mode-manager`,
+`/usr/sbin/oc-awg-manager`, `/usr/sbin/oc-airport-manager`, `/usr/sbin/leakguard`,
+and configures a dedicated LAN-only `uhttpd.oclink` instance on `<lan-ip>:8081`
+(leaving LuCI on `:80` untouched). Read the generated token on the router
+(never commit or share it):
 
 ```sh
 cat /etc/leakguard.token
 ```
 
-Make sure uhttpd serves CGI on the port used by the app (`8081` in the
-reference setup). If your uhttpd uses another port, enter that port in the
-profile.
+See [`docs/ROUTER-DEPLOY.md`](docs/ROUTER-DEPLOY.md) and
+[`docs/CONTROL-API.md`](docs/CONTROL-API.md) for full details.
 
-Start with dry-run first:
+### Build & Test from Source
 
-```sh
-grep DRY_RUN /etc/leakguard.conf     # should be 1
-/usr/sbin/leakguard check
-cat /tmp/leakguard/status.json
-```
-
-Live fail-closed mode is a separate, explicit decision:
+Requirements: JDK 17, Android SDK Platform 35 + Build Tools, network access for
+first-time Gradle dependencies.
 
 ```sh
-sed -i 's/^DRY_RUN=.*/DRY_RUN=0/' /etc/leakguard.conf
-/etc/init.d/leakguard start
-```
-
-Rollback:
-
-```sh
-/etc/init.d/leakguard stop
-nft delete table inet leakguard 2>/dev/null || true
-```
-
-See [`docs/ROUTER-DEPLOY.md`](docs/ROUTER-DEPLOY.md) for details.
-
-### Pair the app
-
-In the app, add a router with:
-
-- **Controller URL**: `http://<router>:9090`
-- **Control URL**: `http://<router>:8081/cgi-bin/oc`
-- **LeakGuard token**: contents of `/etc/leakguard.token`
-
-The profile is only saved after both endpoints validate.
-
-### Build from source
-
-Requirements:
-
-- JDK 17
-- Android SDK Platform 35 and Build Tools
-- Network access for Gradle/AndroidX/OkHttp dependencies
-
-Create an untracked `local.properties`:
-
-```properties
-sdk.dir=/path/to/Android/Sdk
-```
-
-Build and test:
-
-```sh
+# Create untracked local.properties with sdk.dir=/path/to/Android/Sdk
 ./gradlew :app:testDebugUnitTest
 ./gradlew :app:assembleDebug
-# APK: app/build/outputs/apk/debug/app-debug.apk
-```
-
-Release build/signing:
-
-```sh
-cp key.properties.example key.properties
-# edit key.properties and create your own keystore
-./gradlew :app:assembleRelease
-```
-
-`key.properties`, `.signing/`, `local.properties`, `dist/` and build outputs
-are intentionally not tracked. The project's production signing key is not in
-the repository. Do not use someone else's release keystore.
-
-Full local check (tests, APK, signature, router state machine):
-
-```sh
+# Full local verification (router tests + mutations + Android unit tests + debug APK)
 sh scripts/check.sh
 ```
 
-### Self-hosted sing-box VPS (optional)
+`key.properties`, `.signing/`, `local.properties`, `dist/`, and build outputs
+are gitignored. Never commit release signing keys.
 
-[`vps/install-singbox.sh`](vps/install-singbox.sh) deploys Hysteria2 +
-VLESS-Reality on a fresh Debian/Ubuntu VPS, creates UFW rules and prints a
-Clash/Mihomo node file. It contains no host-specific credentials. See
-[`vps/README.md`](vps/README.md) and [`vps/clash-ai-rules.yaml`](vps/clash-ai-rules.yaml)
-for the manual AI group.
+### Security Boundaries
 
-### Standalone LeakGuard
-
-The router-side guard is also published separately, without AdGuard or the
-Android app:
-
-https://github.com/XHR666/leakguard-openwrt
-
-The standalone endpoint is `/cgi-bin/leakguard` and exposes only guard
-actions (`status`, `check`, `allow`, `block`, `lg_get`, `lg_set`). Version 1.1.1
-also installs a LuCI **Services → LeakGuard** page (status, token, DHCP leases,
-log and actions). It is **not** a drop-in replacement for this app's full
-`/cgi-bin/oc` endpoint. Use this repo's `router/` installer when you want the
-full app experience; the full installer does not add the LuCI page.
-
-### Security and limits
-
-- The controller and control endpoint are HTTP on a **private LAN**. Do not
-  expose them to the internet.
-- WebRTC/STUN findings can detect a cellular/dual-channel leak but the app
-  cannot stop traffic that bypasses the router.
-- DNS consistency is heuristic; verify the evidence instead of treating one
-  oracle as absolute truth.
-- TUN/mixed modes restart OpenClash and can briefly interrupt the LAN. Keep
-  the 55-second rollback window.
-- The Direct-mode DNS switch uses AdGuard Home; without AdGuard that specific
-  switch is not available.
-
-### Troubleshooting
-
-| Symptom | Check |
-|---|---|
-| Profile will not save | `:9090` controller and `:8081/cgi-bin/oc` both reachable, token correct |
-| `unknown action` | You installed the standalone LeakGuard API instead of this repo's full control endpoint |
-| No CGI response | uhttpd `home` and CGI config; test `curl 'http://router:8081/cgi-bin/oc?t=...&action=status'` |
-| Direct mode fails | AdGuard Home exists/configured; or use Enhanced/TUN |
-| whoer/QUIC fails in Direct | Direct has no proxy; use the app's Direct Network Diagnosis and compare Baidu |
-| Theme looks wrong on OEM | Install the latest APK; Settings shows `System / App / Choice` for support |
+- Control API (`:8081`) and Clash controller (`:9090`) are **LAN-only HTTP**.
+  Never expose them to WAN.
+- DNS consistency checks are observational heuristics, not cryptographic proof.
+- No VPN service is created on Android.
 
 ### License
 
@@ -246,202 +132,54 @@ MIT. See [`LICENSE`](LICENSE).
 
 ### 项目是什么
 
-OpenClash Link 是一个独立的 Android 控制器 + 路由器端 LeakGuard 工具，
-面向自建的 **OpenClash / Mihomo** 路由器。它不是 VPN 客户端，不会替代
-路由器上的代理。项目与 OpenClash、Mihomo、Proxly、AdGuard 及任何机场无关。
+OpenClash Link v3 是一款原生 Android 客户端（**Kotlin + Jetpack Compose + Material 3**，
+零 WebView UI），搭配模块化的 OpenWrt 局域网控制端（`router/`）。APK 仅作为控制器、
+OpenWrt 移动管理端与网络诊断客户端，**不是** VPN 客户端，不会绕过路由器。
 
-主要功能：
+核心能力：
 
-- 已配对路由器列表、可编辑配置。
-- 三页控制台：概览、节点、高级。
-- 规则 / 全局 / 直连模式，以及增强 / TUN / 混合运行模式。
-- 节点/分组实时切换与延迟扫描（扫描不会自动切换节点）。
-- TUN 切换、真实 55 秒回滚倒计时与 watchdog。
-- 出口 IP/DNS、WebRTC、STUN、免密钥 IP 纯净度、多站点探测。
-- 免密钥 ipleak.net 出口 / IP / 域名 / DNS 解析器诊断（固定 40 位 Session，每次 DNS 请求使用新 label）。
-- 控制、设置、订阅、VPS、ACL、LeakGuard 等操作即时显示进行中/成功/失败反馈；节点切换在任意控制页可见。
-- 订阅读取/更新/写入、用量/到期，以及路由器配置列表和切换。
-- 前台通知（速度、IP/DNS、单例检测、告警）、其他应用上层悬浮提醒。
-- 亮色/暗色/跟随系统、ANR/运行/崩溃日志、复制/导出、清空日志/缓存。
-- OpenClash 设备黑/白名单，以及 LeakGuard 设备允许/阻断名单。
+- **单 App 双风格（随时一键切换）**：
+  - **风格 A（OpenClash 简洁模式）**：概览（四态模式切换器 + 实时折线速率图 + LeakGuard 只读状态卡）、
+    节点（分组/节点切换 + 无感延迟测速 + 真实回读校验）、通道（多配置内核 AWG VPS、OpenClash VPS Provider、
+    多源机场订阅、配置管理）、工具（免密钥 ipleak.net、WebRTC/STUN、IP 纯净度、多站点探测、路由器 Ping、ACL 与 Guard 名单）。
+  - **风格 B（OpenWrt 全功能移动管理）**：仪表盘（CPU/内存/温度仪表盘、挂载点容量、备份快照、二次确认重启）、
+    网络（接口统计、DHCP/WiFi 客户端、带保护的 WiFi 编辑）、路由/防火墙/DNS 只读审计、服务/日志/进程/软件包管理。
+  - 响应式自适应：手机底部导航栏、平板/横屏左侧 NavigationRail。
+  - 视觉设置：亮色/暗色/跟随系统、5 套强调色、舒适/紧凑密度、大字模式、减少动画、默认启动风格。
+- **四态路由器模式管理器（`oc-mode-manager`）**：
+  - 支持在 **内核 AWG**、**纯 Hy2**（OpenClash `VPS-Select`）、**机场模式**（OpenClash `Airport-Select`）与 **直连**
+    之间安全切换；具备 `flock` 互斥锁、原子状态快照、异步任务进度轮询、真实出口/接口回读校验与失败自动回滚。
+  - Hy2/机场模式可选增强模式（默认）或 TUN（`fake-ip-tun` / `gvisor`）兼容模式（TUN 仅用于特殊应用兼容，并非提速手段）。
+- **LeakGuard 默认只读巡检与告警（`AUTO_BLOCK=0`）**：
+  - 全模式适配（内核 AWG 握手/出口/DNS、OpenClash Hy2/机场、直连）。
+  - 默认仅做只读健康检查与告警，绝不自动阻断局域网流量。
+  - 手动阻断必须由用户主动触发并完成 **二次确认**（Android UI 与路由器 CGI 均强制校验 `confirm=1`）。
+  - 自动检测间隔（`5–3600` 秒）与自动巡检开关可在设置页调整并持久化到 `/etc/leakguard.conf`。
+- **兼容纯 AWG 配对与 Bearer Header 鉴权**：
+  - 统一使用 `Authorization: Bearer <token>` 请求头（不再通过 URL 查询参数传递 token）。
+  - 路由器运行纯内核 AWG 且 OpenClash `:9090` 关闭时，同样可正常添加和验证设备配置。
 
-### 运行前提
-
-| 组件 | 要求 |
-|---|---|
-| 手机/平板 | Android 8.0+（`minSdk 26`），按 API 35 编译 |
-| 路由器 | 已安装 OpenClash / Mihomo 的 OpenWrt |
-| OpenClash 控制器 | 局域网可达，通常 `:9090` |
-| 路由器端组件 | 必须安装本仓库的 `router/`，并由 uhttpd CGI 提供 |
-| 控制地址 | 通常 `http://<路由器>:8081/cgi-bin/oc` |
-| 可选 | 路由器上的 AdGuard Home，用于 App 的直连 DNS 切换 |
-
-只安装 APK 不能完成配对：添加配置时会同时验证 OpenClash 控制器和
-`router/` 提供的控制端点。
-
-### 安装签名 APK（普通用户）
-
-1. 打开 [Releases](https://github.com/XHR666/openclash-link-android/releases)，
-   从最新 Release 下载 APK。
-   - 稳定版从 `v2.0.0` 开始；2.0.1 目前是 beta。
-2. Android 提示时允许浏览器/文件管理器安装。
-3. 安装。Release APK 已有签名；不要从来路不明的镜像安装重新签名的包。
-4. 先装路由器端组件，再打开 App 添加路由器。
-
-### 安装路由器端（必需）
-
-在能 SSH 到路由器的电脑上：
+### 路由器端部署
 
 ```sh
-scp -r router root@192.168.1.1:/tmp/openclash-link-router
-ssh root@192.168.1.1 'sh /tmp/openclash-link-router/install.sh'
-```
-
-安装脚本会：
-
-- 写入 `/usr/sbin/leakguard` 和 `/etc/init.d/leakguard`；
-- 创建 `/etc/leakguard.conf`、token 和设备名单文件（不存在时）；
-- 自动识别 uhttpd 根目录（`/www` 或 `/www-control`），把
-  `oc-control.cgi` 安装到对应 `cgi-bin/oc`；
-- **不会启动守护进程，也不会修改 nftables**。
-
-在路由器读取 token（不要提交或发到公开 issue）：
-
-```sh
+tar -C router -czf - . | ssh root@<路由器内网IP> 'mkdir -p /tmp/oclink && tar -C /tmp/oclink -xzf - && sh /tmp/oclink/install.sh'
 cat /etc/leakguard.token
 ```
 
-确认 uhttpd 在 App 使用的端口提供 CGI（参考配置是 `8081`）。如果你的
-uhttpd 用其他端口，在 App 配置里填实际端口。
+安装脚本会创建仅监听 LAN 地址的独立 `uhttpd.oclink` 实例（`:8081`），不干扰 `:80` LuCI，
+也不默认启用任何阻断规则。详细说明见 [`docs/ROUTER-DEPLOY.md`](docs/ROUTER-DEPLOY.md)
+与 [`docs/CONTROL-API.md`](docs/CONTROL-API.md)。
 
-先 dry-run：
-
-```sh
-grep DRY_RUN /etc/leakguard.conf     # 应为 1
-/usr/sbin/leakguard check
-cat /tmp/leakguard/status.json
-```
-
-真正启用 fail-closed 是单独决定：
-
-```sh
-sed -i 's/^DRY_RUN=.*/DRY_RUN=0/' /etc/leakguard.conf
-/etc/init.d/leakguard start
-```
-
-回滚：
-
-```sh
-/etc/init.d/leakguard stop
-nft delete table inet leakguard 2>/dev/null || true
-```
-
-详细说明见 [`docs/ROUTER-DEPLOY.md`](docs/ROUTER-DEPLOY.md)。
-
-### 配对 App
-
-在 App 中添加路由器：
-
-- **控制器地址**：`http://<路由器>:9090`
-- **控制地址**：`http://<路由器>:8081/cgi-bin/oc`
-- **LeakGuard Token**：`/etc/leakguard.token` 的内容
-
-两个端点都验证通过后才会保存配置。
-
-### 从源码构建
-
-需要：
-
-- JDK 17
-- Android SDK Platform 35 与 Build Tools
-- 能访问 Gradle / AndroidX / OkHttp 依赖的网络
-
-创建不提交的 `local.properties`：
-
-```properties
-sdk.dir=/path/to/Android/Sdk
-```
-
-构建和测试：
+### 从源码构建与验证
 
 ```sh
 ./gradlew :app:testDebugUnitTest
 ./gradlew :app:assembleDebug
-# APK: app/build/outputs/apk/debug/app-debug.apk
-```
-
-Release 签名：
-
-```sh
-cp key.properties.example key.properties
-# 编辑 key.properties 并创建你自己的 keystore
-./gradlew :app:assembleRelease
-```
-
-`key.properties`、`.signing/`、`local.properties`、`dist/` 和构建产物都不
-入库；仓库里没有生产签名私钥。不要使用别人的 release keystore。
-
-完整检查：
-
-```sh
 sh scripts/check.sh
 ```
 
-### 自建 sing-box VPS（可选）
-
-[`vps/install-singbox.sh`](vps/install-singbox.sh) 可在全新 Debian/Ubuntu VPS
-上部署 Hysteria2 + VLESS-Reality，生成 UFW 规则和 Clash/Mihomo 节点文件；
-不含任何具体 VPS 凭据。接入 AI 固定组见
-[`vps/README.md`](vps/README.md) 和 [`vps/clash-ai-rules.yaml`](vps/clash-ai-rules.yaml)。
-
-### 独立 LeakGuard
-
-路由器端 LeakGuard 也可独立安装，不包含 AdGuard 或 Android App：
-
-https://github.com/XHR666/leakguard-openwrt
-
-独立 API 是 `/cgi-bin/leakguard`，只提供 guard 动作
-（`status`、`check`、`allow`、`block`、`lg_get`、`lg_set`）。v1.1.1 还会
-安装 LuCI 的 **服务 → LeakGuard** 页面（状态、token、DHCP 租约、日志、
-检查/放行/阻断）。它**不是**本 App 完整 `/cgi-bin/oc` 后端的替代品。
-要使用完整 App，请安装本仓库的 `router/`；完整安装脚本不会添加 LuCI 页面。
-
-### 安全边界
-
-- 控制器和控制端点都是**局域网 HTTP**，不要暴露到公网。
-- WebRTC/STUN 只能发现蜂窝/双通道绕过路由器的泄漏，不能阻止该类流量。
-- DNS 一致性是启发式检查，必须展示证据，不能宣称绝对无泄漏。
-- TUN/混合模式会重启 OpenClash，可能短暂中断局域网；保留 55 秒回滚窗口。
-- 直连 DNS 切换依赖 AdGuard Home；没有 AdGuard 时该切换不可用。
-
-### 常见问题
-
-| 现象 | 检查 |
-|---|---|
-| 配置保存不了 | `:9090` 控制器和 `:8081/cgi-bin/oc` 都可达，token 正确 |
-| `unknown action` | 装成了独立 LeakGuard API，而不是本仓库完整的 control endpoint |
-| CGI 无响应 | uhttpd 的 `home`/CGI 配置；`curl 'http://router:8081/cgi-bin/oc?t=...&action=status'` |
-| 直连切换失败 | AdGuard Home 是否存在且已配置；或改用增强/TUN |
-| 直连 whoer/QUIC 失败 | 直连不走代理，先看 App 的“直连网络诊断”并对比百度 |
-| OEM 主题异常 | 安装最新 APK；设置页会显示 `系统 / App / 选择` 供排查 |
+`key.properties`、`.signing/`、`local.properties`、`dist/` 及构建产物均不入库。
 
 ### 许可证
 
 MIT，见 [`LICENSE`](LICENSE)。
-
-### VPS 通道由用户自己填写
-
-本项目不内置任何 VPS 节点、私钥、UUID 或服务器凭据。在 App 的
-**高级 → VPS 配置（用户自填）** 中可以：
-
-- 粘贴/导入节点 YAML（`proxies:` 列表、裸列表，或完整配置中提取 `proxies`；支持多节点）；
-- 或用协议表单：**AmneziaWG**（表单 2.0；3.x 用 YAML）、**WireGuard**、**Hysteria2**、**VLESS-Reality**、**Trojan**；
-- **校验** 用 Mihomo 校验，不改路由器；**保存** 会备份、校验、重启 OpenClash，并通过 API 核对 `VPS-Select`；重启/API 校验失败自动回滚；**回滚** 恢复上一个 provider 备份；日志来自路由器真实响应。
-
-用户节点存放在 provider 文件 `/etc/openclash/vps-nodes.yaml`；OpenClash 运行时会把路径改写成
-`/etc/openclash/proxy_provider/vps-nodes.yaml`，后端会同时同步两份。
-`VPS-Select` 使用 `vps-provider`；初始 provider 只有 `VPS-待填写` 占位。
-`Main-Select` 仍是 `Airport-Select` / `VPS-Select`；`Airport-Select`、规则和 DNS 不动。
-使用规则模式，不需要操作 `GLOBAL`。已有路由器需先运行一次
-`router/vps-provider-init.sh` 完成迁移（源 `config.yaml` 要有 `proxy-providers.vps-provider`，
-且 `VPS-Select` 使用它）。`vps/` 下只是通用部署脚本，不是托管服务，也不包含任何人的现成节点。

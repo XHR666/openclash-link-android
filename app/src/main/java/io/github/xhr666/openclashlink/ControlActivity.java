@@ -240,11 +240,8 @@ public class ControlActivity extends Activity {
             }
         };
         IntentFilter filter = new IntentFilter(LinkService.ACTION_ALERT);
-        if (Build.VERSION.SDK_INT >= 33) {
-            registerReceiver(leakReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
-        } else {
-            registerReceiver(leakReceiver, filter);
-        }
+        androidx.core.content.ContextCompat.registerReceiver(
+                this, leakReceiver, filter, androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED);
     }
 
     @Override

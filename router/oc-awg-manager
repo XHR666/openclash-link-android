@@ -1,0 +1,249 @@
+#!/bin/sh
+# Multi-profile Kernel AmneziaWG VPS manager (/etc/awg/profiles/*.conf).
+# Never outputs PrivateKey in list responses; backs up and verifies handshake on switch.
+
+set -u
+umask 077
+
+LIB_DIR=${OCLINK_LIB_DIR:-/usr/lib/oclink}
+[ -f "$LIB_DIR/oc-json.sh" ] && . "$LIB_DIR/oc-json.sh"
+[ -f "$(dirname "$0")/oc-json.sh" ] && . "$(dirname "$0")/oc-json.sh"
+
+AWG_DIR=${AWG_DIR:-/etc/awg}
+PROFILES_DIR="$AWG_DIR/profiles"
+ACTIVE_CONF="$AWG_DIR/awgtest.conf"
+ACTIVE_META="$AWG_DIR/active.meta"
+AWG_INIT=${AWG_INIT:-/etc/init.d/awg-router}
+AWG_IF=${AWG_IF:-awgtest}
+
+mkdir -p "$PROFILES_DIR"
+chmod 700 "$AWG_DIR" "$PROFILES_DIR" 2>/dev/null || true
+
+sanitize_id() {
+  printf '%s' "$1" | tr -cd 'A-Za-z0-9._-' | cut -c1-48
+}
+
+extract_field() {
+  # extract_field <file> <key>
+  awk -F'=' -v k="$2" '
+    $0 ~ "^[[:space:]]*" k "[[:space:]]*=" {
+      v = substr($0, index($0, "=") + 1)
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
+      print v
+      exit
+    }
+  ' "$1" 2>/dev/null
+}
+
+seed_default_if_missing() {
+  if [ -f "$ACTIVE_CONF" ] && [ ! -f "$PROFILES_DIR/default-vps.conf" ]; then
+    cp "$ACTIVE_CONF" "$PROFILES_DIR/default-vps.conf"
+    chmod 600 "$PROFILES_DIR/default-vps.conf"
+    local det_addr det_dns
+    det_addr=$(ip -4 addr show "$AWG_IF" 2>/dev/null | awk '/inet /{print $2; exit}')
+    [ -n "$det_addr" ] || det_addr="10.0.0.2/32"
+    det_dns=$(uci -q get dhcp.@dnsmasq[0].server 2>/dev/null | awk '{print $1}' | cut -d'#' -f1)
+    [ -n "$det_dns" ] || det_dns="10.0.0.1"
+    cat > "$PROFILES_DIR/default-vps.meta" <<EOF
+NAME=default-vps
+LABEL=默认 VPS (Kernel AWG)
+ADDRESS=$det_addr
+DNS=$det_dns
+MTU=1280
+ENABLED=1
+EOF
+    chmod 600 "$PROFILES_DIR/default-vps.meta"
+    [ -f "$ACTIVE_META" ] || cp "$PROFILES_DIR/default-vps.meta" "$ACTIVE_META"
+  fi
+}
+
+cmd_list() {
+  seed_default_if_missing
+  local active_name first id f meta label ep pub mtu dns addr enabled is_active
+  active_name=""
+  [ -f "$ACTIVE_META" ] && active_name=$(sed -n 's/^NAME=//p' "$ACTIVE_META" 2>/dev/null | head -1)
+  printf '{"ok":true,"active":%s,"profiles":[' "$(json_str "$active_name")"
+  first=1
+  for f in "$PROFILES_DIR"/*.conf; do
+    [ -f "$f" ] || continue
+    id=${f##*/}; id=${id%.conf}
+    meta="$PROFILES_DIR/$id.meta"
+    label=$(sed -n 's/^LABEL=//p' "$meta" 2>/dev/null | head -1)
+    [ -n "$label" ] || label="$id"
+    addr=$(sed -n 's/^ADDRESS=//p' "$meta" 2>/dev/null | head -1); [ -n "$addr" ] || addr="10.0.0.2/32"
+    dns=$(sed -n 's/^DNS=//p' "$meta" 2>/dev/null | head -1); [ -n "$dns" ] || dns="10.0.0.1"
+    mtu=$(sed -n 's/^MTU=//p' "$meta" 2>/dev/null | head -1); [ -n "$mtu" ] || mtu="1280"
+    enabled=$(sed -n 's/^ENABLED=//p' "$meta" 2>/dev/null | head -1); [ -n "$enabled" ] || enabled="1"
+    ep=$(extract_field "$f" "Endpoint")
+    pub=$(extract_field "$f" "PublicKey")
+    local jc jmin jmax s1 s2 s3 s4 h1 h2 h3 h4 ka
+    jc=$(extract_field "$f" "Jc"); jmin=$(extract_field "$f" "Jmin"); jmax=$(extract_field "$f" "Jmax")
+    s1=$(extract_field "$f" "S1"); s2=$(extract_field "$f" "S2"); s3=$(extract_field "$f" "S3"); s4=$(extract_field "$f" "S4")
+    h1=$(extract_field "$f" "H1"); h2=$(extract_field "$f" "H2"); h3=$(extract_field "$f" "H3"); h4=$(extract_field "$f" "H4")
+    ka=$(extract_field "$f" "PersistentKeepalive")
+    is_active=false; [ "$id" = "$active_name" ] && is_active=true
+    [ "$first" -eq 1 ] || printf ','
+    first=0
+    printf '{"id":%s,"label":%s,"endpoint":%s,"public_key":%s,"address":%s,"dns":%s,"mtu":%s,"enabled":%s,"active":%s,"has_private_key":true,"jc":%s,"jmin":%s,"jmax":%s,"s1":%s,"s2":%s,"s3":%s,"s4":%s,"h1":%s,"h2":%s,"h3":%s,"h4":%s,"keepalive":%s}' \
+      "$(json_str "$id")" "$(json_str "$label")" "$(json_str "$ep")" "$(json_str "$pub")" \
+      "$(json_str "$addr")" "$(json_str "$dns")" "$(json_int "$mtu" 1280)" \
+      "$(json_bool "$enabled")" "$is_active" \
+      "$(json_int "$jc" 0)" "$(json_int "$jmin" 0)" "$(json_int "$jmax" 0)" \
+      "$(json_int "$s1" 0)" "$(json_int "$s2" 0)" "$(json_int "$s3" 0)" "$(json_int "$s4" 0)" \
+      "$(json_str "$h1")" "$(json_str "$h2")" "$(json_str "$h3")" "$(json_str "$h4")" "$(json_int "$ka" 25)"
+  done
+  printf ']}\n'
+}
+
+cmd_save() {
+  # Reads JSON payload from stdin:
+  # {id, label, endpoint, public_key, private_key, address, dns, mtu, jc, jmin, jmax, s1, s2, s3, s4, h1, h2, h3, h4, keepalive}
+  local body tmp id label ep pub priv addr dns mtu jc jmin jmax s1 s2 s3 s4 h1 h2 h3 h4 ka existing_priv
+  tmp=$(mktemp /tmp/oc-awg-save.XXXXXX)
+  cat > "$tmp"
+  jg() { jsonfilter -i "$tmp" -e "$1" 2>/dev/null | head -1; }
+  id=$(sanitize_id "$(jg '@.id')")
+  label=$(jg '@.label'); [ -n "$label" ] || label="$id"
+  ep=$(jg '@.endpoint')
+  pub=$(jg '@.public_key')
+  priv=$(jg '@.private_key')
+  addr=$(jg '@.address'); [ -n "$addr" ] || addr="10.0.0.2/32"
+  dns=$(jg '@.dns'); [ -n "$dns" ] || dns="10.0.0.1"
+  mtu=$(json_int "$(jg '@.mtu')" 1280)
+  jc=$(json_int "$(jg '@.jc')" 4)
+  jmin=$(json_int "$(jg '@.jmin')" 40)
+  jmax=$(json_int "$(jg '@.jmax')" 70)
+  s1=$(json_int "$(jg '@.s1')" 0)
+  s2=$(json_int "$(jg '@.s2')" 0)
+  s3=$(json_int "$(jg '@.s3')" 0)
+  s4=$(json_int "$(jg '@.s4')" 0)
+  h1=$(jg '@.h1'); [ -n "$h1" ] || h1="1"
+  h2=$(jg '@.h2'); [ -n "$h2" ] || h2="2"
+  h3=$(jg '@.h3'); [ -n "$h3" ] || h3="3"
+  h4=$(jg '@.h4'); [ -n "$h4" ] || h4="4"
+  ka=$(json_int "$(jg '@.keepalive')" 25)
+  rm -f "$tmp"
+
+  [ -n "$id" ] || { json_err "配置 ID 不能为空且仅限字母数字._-" "BAD_ID"; exit 1; }
+  [ -n "$ep" ] || { json_err "Endpoint 不能为空 (host:port)" "BAD_ENDPOINT"; exit 1; }
+  [ -n "$pub" ] || { json_err "对端公钥 PublicKey 不能为空" "BAD_PUBKEY"; exit 1; }
+  if [ -z "$priv" ] && [ -f "$PROFILES_DIR/$id.conf" ]; then
+    existing_priv=$(extract_field "$PROFILES_DIR/$id.conf" "PrivateKey")
+    priv="$existing_priv"
+  fi
+  [ -n "$priv" ] || { json_err "私钥 PrivateKey 不能为空" "BAD_PRIVKEY"; exit 1; }
+  if [ "$mtu" -lt 576 ] || [ "$mtu" -gt 9000 ]; then
+    json_err "MTU 必须在 576-9000 之间" "BAD_MTU"; exit 1
+  fi
+
+  umask 077
+  cat > "$PROFILES_DIR/$id.conf.tmp" <<EOF
+[Interface]
+PrivateKey = $priv
+Jc = $jc
+Jmin = $jmin
+Jmax = $jmax
+S1 = $s1
+S2 = $s2
+S3 = $s3
+S4 = $s4
+H1 = $h1
+H2 = $h2
+H3 = $h3
+H4 = $h4
+
+[Peer]
+PublicKey = $pub
+Endpoint = $ep
+AllowedIPs = 0.0.0.0/0
+PersistentKeepalive = $ka
+EOF
+  mv "$PROFILES_DIR/$id.conf.tmp" "$PROFILES_DIR/$id.conf"
+  chmod 600 "$PROFILES_DIR/$id.conf"
+
+  cat > "$PROFILES_DIR/$id.meta" <<EOF
+NAME=$id
+LABEL=$label
+ADDRESS=$addr
+DNS=$dns
+MTU=$mtu
+ENABLED=1
+EOF
+  chmod 600 "$PROFILES_DIR/$id.meta"
+  printf '{"ok":true,"id":%s,"label":%s,"endpoint":%s}\n' \
+    "$(json_str "$id")" "$(json_str "$label")" "$(json_str "$ep")"
+}
+
+cmd_delete() {
+  local id active_name
+  id=$(sanitize_id "${1:-}")
+  [ -n "$id" ] || { json_err "缺少配置 ID" "BAD_ID"; exit 1; }
+  [ -f "$PROFILES_DIR/$id.conf" ] || { json_err "配置不存在: $id" "NOT_FOUND"; exit 1; }
+  active_name=""
+  [ -f "$ACTIVE_META" ] && active_name=$(sed -n 's/^NAME=//p' "$ACTIVE_META" 2>/dev/null | head -1)
+  if [ "$id" = "$active_name" ]; then
+    json_err "不能删除当前激活的 AWG 配置，请先切换到其他配置" "ACTIVE_PROFILE"
+    exit 1
+  fi
+  rm -f "$PROFILES_DIR/$id.conf" "$PROFILES_DIR/$id.meta"
+  printf '{"ok":true,"deleted":%s}\n' "$(json_str "$id")"
+}
+
+cmd_select() {
+  local id bak_conf bak_meta hs i dns
+  id=$(sanitize_id "${1:-}")
+  [ -n "$id" ] || { json_err "缺少配置 ID" "BAD_ID"; exit 1; }
+  [ -f "$PROFILES_DIR/$id.conf" ] || { json_err "配置不存在: $id" "NOT_FOUND"; exit 1; }
+
+  bak_conf=$(mktemp /tmp/oc-awg-prev-conf.XXXXXX)
+  bak_meta=$(mktemp /tmp/oc-awg-prev-meta.XXXXXX)
+  [ -f "$ACTIVE_CONF" ] && cp "$ACTIVE_CONF" "$bak_conf" && chmod 600 "$bak_conf"
+  [ -f "$ACTIVE_META" ] && cp "$ACTIVE_META" "$bak_meta" && chmod 600 "$bak_meta"
+
+  cp "$PROFILES_DIR/$id.conf" "$ACTIVE_CONF"
+  chmod 600 "$ACTIVE_CONF"
+  [ -f "$PROFILES_DIR/$id.meta" ] && cp "$PROFILES_DIR/$id.meta" "$ACTIVE_META" && chmod 600 "$ACTIVE_META"
+
+  # If AWG is currently running, reload, sync dnsmasq upstream DNS & verify handshake; rollback on failure
+  local reloaded=false
+  if ip link show "$AWG_IF" >/dev/null 2>&1; then
+    dns=$(sed -n 's/^DNS=//p' "$ACTIVE_META" 2>/dev/null | head -1)
+    [ -n "$dns" ] || dns="10.0.0.1"
+    "$AWG_INIT" restart >/tmp/oc-awg-select.log 2>&1 || true
+    ping -c 1 -W 3 "$dns" >/dev/null 2>&1 || true
+    i=0; hs=0
+    while [ "$i" -lt 10 ]; do
+      hs=$(awg show "$AWG_IF" latest-handshakes 2>/dev/null | awk 'NF>=2 {print $2; exit}')
+      case "$hs" in ''|0|*[!0-9]*) ;; *) break ;; esac
+      ping -c 1 -W 2 "$dns" >/dev/null 2>&1 || true
+      sleep 1
+      i=$((i + 1))
+    done
+    case "${hs:-0}" in
+      ''|0|*[!0-9]*)
+        [ -f "$bak_conf" ] && cp "$bak_conf" "$ACTIVE_CONF" && chmod 600 "$ACTIVE_CONF"
+        [ -f "$bak_meta" ] && cp "$bak_meta" "$ACTIVE_META" && chmod 600 "$ACTIVE_META"
+        "$AWG_INIT" restart >/dev/null 2>&1 || true
+        rm -f "$bak_conf" "$bak_meta"
+        json_err "新 AWG 配置握手失败，已自动回滚到旧配置" "HANDSHAKE_FAILED" "verify" true true
+        exit 1
+        ;;
+    esac
+    # Sync dnsmasq upstream DNS to the newly selected AWG profile's DNS
+    uci -q delete dhcp.@dnsmasq[0].server 2>/dev/null || true
+    uci add_list "dhcp.@dnsmasq[0].server=$dns" 2>/dev/null || true
+    uci commit dhcp 2>/dev/null || true
+    /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+    reloaded=true
+  fi
+  rm -f "$bak_conf" "$bak_meta"
+  printf '{"ok":true,"active":%s,"reloaded":%s}\n' "$(json_str "$id")" "$reloaded"
+}
+
+case "${1:-list}" in
+  list) cmd_list ;;
+  save) cmd_save ;;
+  delete) cmd_delete "${2:-}" ;;
+  select) cmd_select "${2:-}" ;;
+  *) json_err "unknown command: ${1:-}" "BAD_CMD"; exit 1 ;;
+esac

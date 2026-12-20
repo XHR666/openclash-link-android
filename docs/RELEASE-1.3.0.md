@@ -18,7 +18,7 @@ Android 16 controller for OpenClash/Mihomo with a router-side LeakGuard.
 ## Verified
 
 - Signed APK; unit tests and lint pass.
-- Android test device device tests: add-device validation, selectors, global/rule,
+- Physical tablet device tests: add-device validation, selectors, global/rule,
   direct on/off, one notification, repeated back, pull-to-refresh.
 - Live fail-closed test: nft table created, WAN timed out, allow restored WAN;
   watchdog auto-recovery. Current router state was restored to OK.

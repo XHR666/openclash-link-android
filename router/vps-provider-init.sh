@@ -94,7 +94,8 @@ if [ "$NO_RESTART" = "1" ]; then
   exit 0
 fi
 
-SECRET=$(sed -n 's/^secret:[[:space:]]*//p' "$CFG" | head -1)
+SECRET=$(uci -q get openclash.config.dashboard_password 2>/dev/null || true)
+[ -n "$SECRET" ] || SECRET=$(sed -n 's/^secret:[[:space:]]*//p' "$CFG" | head -1 | tr -d "\"'\r ")
 API=${CLASH_API:-http://127.0.0.1:9090}
 OC_RESTART=${OC_RESTART:-/etc/init.d/openclash}
 "$OC_RESTART" restart >/tmp/vps-provider-init-restart.log 2>&1 || true

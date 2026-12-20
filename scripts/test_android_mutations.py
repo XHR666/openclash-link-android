@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""
+R1/R2 Mutation self-verification for OpenClash Link v3 Kotlin/Java unit tests.
+Mutates an isolated copy of the source tree (never touches real workspace),
+asserts exact anchor replacement (R2), runs :app:testDebugUnitTest, and verifies
+expected_red == actual_red (R1).
+"""
+import glob, os, shutil, subprocess, sys, tempfile, xml.etree.ElementTree as ET
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+MUTANTS = [
+    (
+        "M1_TOKEN_IN_QUERY_NOT_BEARER",
+        "app/src/main/java/io/github/xhr666/openclashlink/data/RouterApiClient.kt",
+        'setRequestProperty("Authorization", "Bearer $authToken")',
+        'setRequestProperty("Authorization", "Bearer WRONG")',
+        ["RouterApiV2Test.clientSendsBearerHeaderNotQueryTokenAndConfirmOnBlock"],
+    ),
+    (
+        "M2_DROP_BLOCK_CONFIRM",
+        "app/src/main/java/io/github/xhr666/openclashlink/data/RouterApiClient.kt",
+        'request("POST", "block", params = mapOf("confirm" to "1"), body = "")',
+        'request("POST", "block", params = emptyMap(), body = "")',
+        ["RouterApiV2Test.clientSendsBearerHeaderNotQueryTokenAndConfirmOnBlock"],
+    ),
+    (
+        "M3_IGNORE_API_OK_FALSE",
+        "app/src/main/java/io/github/xhr666/openclashlink/data/RouterApiParsers.kt",
+        'if (!obj.optBoolean("ok", false)) {',
+        'if (false) {',
+        ["RouterApiV2Test.requireOkDecodesStructuredErrorAndLog"],
+    ),
+    (
+        "M4_DROP_KERNEL_CONFIRM",
+        "app/src/main/java/io/github/xhr666/openclashlink/data/RouterApiClient.kt",
+        'request("POST", "router_kernel_set", params = mapOf("confirm" to "1"), body = payload.toString(), readTimeoutMs = 35_000)',
+        'request("POST", "router_kernel_set", params = emptyMap(), body = payload.toString(), readTimeoutMs = 35_000)',
+        ["RouterApiV2Test.parseKernelConfigAndWriteRequiresConfirm"],
+    ),
+]
+
+def run_tests(work_dir):
+    env_script = os.environ.get("ANDROID_ENV_SCRIPT", "")
+    prefix = f'source "{env_script}" && ' if env_script and os.path.isfile(env_script) else ""
+    cmd = f'{prefix}cd "{work_dir}" && ./gradlew :app:testDebugUnitTest --tests "io.github.xhr666.openclashlink.RouterApiV2Test" --rerun-tasks --no-daemon --max-workers=2'
+    subprocess.run(["bash", "-lc", cmd], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    failed = []
+    for p in glob.glob(os.path.join(work_dir, "app/build/test-results/testDebugUnitTest/TEST-*.xml")):
+        root = ET.parse(p).getroot()
+        for tc in root.findall("testcase"):
+            if tc.find("failure") is not None or tc.find("error") is not None:
+                cls = tc.attrib["classname"].split(".")[-1]
+                failed.append(f"{cls}.{tc.attrib['name']}")
+    return sorted(failed)
+
+def main():
+    all_ok = True
+    for mid, rel, anchor, repl, expect in MUTANTS:
+        iso = tempfile.mkdtemp(prefix=f"oc-mut-{mid}-")
+        try:
+            work = os.path.join(iso, "repo")
+            shutil.copytree(
+                REPO, work,
+                ignore=shutil.ignore_patterns(".git", "build", ".gradle", "dist", ".signing", ".kotlin", "key.properties"),
+            )
+            target = os.path.join(work, rel)
+            src = open(target, encoding="utf-8").read()
+            cnt = src.count(anchor)
+            assert cnt == 1, f"{mid}: anchor count={cnt} != 1"
+            mut = src.replace(anchor, repl, 1)
+            assert mut != src and anchor not in mut, f"{mid}: mutation did not apply"
+            open(target, "w", encoding="utf-8").write(mut)
+            actual = run_tests(work)
+            ok = actual == sorted(expect)
+            if not ok:
+                all_ok = False
+            print(f"  {'MUTANT-RED-OK' if ok else 'MUTANT-MISMATCH'} {mid} expected={expect} actual={actual}")
+        finally:
+            shutil.rmtree(iso, ignore_errors=True)
+    sys.exit(0 if all_ok else 1)
+
+if __name__ == "__main__":
+    main()

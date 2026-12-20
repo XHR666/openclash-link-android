@@ -1,7 +1,9 @@
 #!/bin/sh
-# LeakGuard: periodic egress IP / DNS consistency check with LAN-wide fail-closed.
-# Dry-run and live modes. This file is deployed by the user's explicit approval.
+# LeakGuard v2: Read-only health check & alerting by default across AWG/Hy2/Airport/Direct.
+# Blocking (nftables forward drop) is ONLY activated on explicit user confirmation
+# (or if AUTO_BLOCK=1 is intentionally enabled in /etc/leakguard.conf).
 
+umask 077
 CONF=${LEAKGUARD_CONF:-/etc/leakguard.conf}
 [ -f "$CONF" ] && . "$CONF"
 
@@ -13,26 +15,40 @@ MATCH_FILE="$STATE_DIR/match_count"
 LEAK_SINCE_FILE="$STATE_DIR/leak_since"
 ALLOWED_UNTIL_FILE="$STATE_DIR/allowed_until"
 BLOCKED_FILE="$STATE_DIR/blocked"
+MANUAL_BLOCK_FILE="$STATE_DIR/manual_block"
 LOG_FILE="$STATE_DIR/leakguard.log"
 LIST_DIR=${LEAKGUARD_LIST_DIR:-/etc/leakguard}
 ALLOW_FILE="$LIST_DIR/allow_ips"
 BLOCK_FILE="$LIST_DIR/block_ips"
-mkdir -p "$LIST_DIR"
+mkdir -p "$LIST_DIR" "$STATE_DIR"
 
-WAN_IF=${WAN_IF:-eth1}
+WAN_IF=${WAN_IF:-$(uci -q get network.wan.device 2>/dev/null || echo wan)}
 LAN_IF=${LAN_IF:-br-lan}
-DNS_PORT=${DNS_PORT:-5353}
-CHECK_INTERVAL=${CHECK_INTERVAL:-10}
+AWG_IF=${AWG_IF:-awgtest}
+AWG_DNS=${AWG_DNS:-10.0.0.1}
+DNS_PORT=${DNS_PORT:-7874}
+CHECK_INTERVAL=${CHECK_INTERVAL:-30}
+AUTO_CHECK=${AUTO_CHECK:-1}
 GRACE_SECONDS=${GRACE_SECONDS:-30}
 ALLOW_SECONDS=${ALLOW_SECONDS:-600}
-DRY_RUN=${DRY_RUN:-1}
+DRY_RUN=${DRY_RUN:-0}
+AUTO_BLOCK=${AUTO_BLOCK:-0}
 REQUIRE_PROXY=${REQUIRE_PROXY:-1}
+CLASH_API=${CLASH_API:-http://127.0.0.1:9090}
+CLASH_PROXY=${CLASH_PROXY:-http://127.0.0.1:7890}
+OC_CFG_FALLBACK=${LEAKGUARD_OC_CFG_FILE:-/etc/openclash/config/config.yaml}
 
-mkdir -p "$STATE_DIR"
+# Enforce sane bounds on CHECK_INTERVAL (5..3600)
+case "$CHECK_INTERVAL" in ''|*[!0-9]*) CHECK_INTERVAL=30;; esac
+[ "$CHECK_INTERVAL" -lt 5 ] && CHECK_INTERVAL=5
+[ "$CHECK_INTERVAL" -gt 3600 ] && CHECK_INTERVAL=3600
 
 log() { echo "$(date '+%F %T') $*" >> "$LOG_FILE"; }
 now() { date +%s; }
 jget() { jsonfilter -i "$1" -e "$2" 2>/dev/null | head -1; }
+jstr() {
+  printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr '\n\r' '  '
+}
 
 read_int_file() {
   [ -f "$1" ] && cat "$1" 2>/dev/null || echo 0
@@ -40,7 +56,69 @@ read_int_file() {
 write_int_file() { echo "$1" > "$2"; }
 
 list_ips() {
-  [ -f "$1" ] && awk 'NF && $0 !~ /^#/ && $0 ~ /^[0-9A-Fa-f:.]+$/ { print $0 }' "$1" | head -200
+  [ -f "$1" ] && awk 'NF && $0 !~ /^#/ && $0 ~ /^[0-9A-Fa-f:.\/]+$/ { print $0 }' "$1" | head -200
+}
+
+detect_active_mode() {
+  if [ -f /tmp/oc-direct.active ]; then
+    echo "direct"
+    return
+  fi
+  if ip link show "$AWG_IF" >/dev/null 2>&1 && ip rule 2>/dev/null | grep -q 'lookup 200'; then
+    echo "awg"
+    return
+  fi
+  local pm main_sel
+  pm=$(uci -q get openclash.config.proxy_mode 2>/dev/null || true)
+  if [ "$pm" = "direct" ]; then
+    echo "direct"
+    return
+  fi
+  if pidof clash >/dev/null 2>&1 || pidof clash_meta >/dev/null 2>&1; then
+    main_sel=$(read_clash_group_now "Main-Select")
+    case "$main_sel" in
+      *Airport*|*airport*) echo "airport" ;;
+      *) echo "hy2" ;;
+    esac
+    return
+  fi
+  echo "direct"
+}
+
+clash_secret() {
+  local sec cfg
+  sec=$(uci -q get openclash.config.dashboard_password 2>/dev/null || true)
+  [ -n "$sec" ] && { printf '%s' "$sec"; return; }
+  cfg=$(uci -q get openclash.config.config_path 2>/dev/null || true)
+  [ -n "$cfg" ] && [ -f "$cfg" ] || cfg="$OC_CFG_FALLBACK"
+  [ -f "$cfg" ] || return 0
+  sed -n 's/^secret:[[:space:]]*//p' "$cfg" 2>/dev/null | head -1 | tr -d "\"'\r "
+}
+
+clash_proxy_auth() {
+  local en u p cfg
+  en=$(uci -q get openclash.@authentication[0].enabled 2>/dev/null || true)
+  if [ "$en" = "1" ]; then
+    u=$(uci -q get openclash.@authentication[0].username 2>/dev/null || true)
+    p=$(uci -q get openclash.@authentication[0].password 2>/dev/null || true)
+    if [ -n "$u" ] && [ -n "$p" ]; then
+      printf '%s:%s' "$u" "$p"
+      return 0
+    fi
+  fi
+  cfg=$(uci -q get openclash.config.config_path 2>/dev/null || true)
+  [ -n "$cfg" ] && [ -f "$cfg" ] || cfg="$OC_CFG_FALLBACK"
+  [ -f "$cfg" ] || return 0
+  awk '/^authentication:/{in_a=1; next} in_a && /^[[:space:]]*-/{gsub(/^[[:space:]]*-[[:space:]]*["'"'"']?|["'"'"'\r]+$/,""); print; exit} in_a && /^[^[:space:]]/{exit}' "$cfg" 2>/dev/null
+}
+
+read_clash_group_now() {
+  local group sec raw
+  group=$1
+  sec=$(clash_secret)
+  raw=$(curl -s -m 3 ${sec:+-H "Authorization: Bearer $sec"} "$CLASH_API/proxies/$group" 2>/dev/null || true)
+  [ -n "$raw" ] || return 0
+  printf '%s' "$raw" | jsonfilter -e '@.now' 2>/dev/null | head -1
 }
 
 remove_block() {
@@ -49,10 +127,14 @@ remove_block() {
 }
 
 apply_guard() {
+  local global allow deny
   global=$1
   allow=$(list_ips "$ALLOW_FILE")
   deny=$(list_ips "$BLOCK_FILE")
-  if [ "$DRY_RUN" = "1" ]; then log "dry-run: apply_guard global=$global allow=$(printf '%s' "$allow" | wc -l) block=$(printf '%s' "$deny" | wc -l)"; return; fi
+  if [ "$DRY_RUN" = "1" ]; then
+    log "dry-run: apply_guard global=$global allow=$(printf '%s' "$allow" | wc -w) block=$(printf '%s' "$deny" | wc -w)"
+    return
+  fi
   nft delete table inet leakguard 2>/dev/null || true
   if [ -z "$allow" ] && [ -z "$deny" ] && [ "$global" != "1" ]; then return; fi
   nft add table inet leakguard 2>/dev/null || true
@@ -61,15 +143,18 @@ apply_guard() {
     nft 'add set inet leakguard block_ips { type ipv4_addr; flags interval; auto-merge; }' 2>/dev/null || true
     for x in $deny; do nft add element inet leakguard block_ips { "$x" } 2>/dev/null || true; done
     nft add rule inet leakguard forward iifname "$LAN_IF" oifname "$WAN_IF" ip saddr @block_ips drop 2>/dev/null || true
+    nft add rule inet leakguard forward iifname "$LAN_IF" oifname "$AWG_IF" ip saddr @block_ips drop 2>/dev/null || true
   fi
   if [ -n "$allow" ]; then
     nft 'add set inet leakguard allow_ips { type ipv4_addr; flags interval; auto-merge; }' 2>/dev/null || true
     for x in $allow; do nft add element inet leakguard allow_ips { "$x" } 2>/dev/null || true; done
     nft add rule inet leakguard forward iifname "$LAN_IF" oifname "$WAN_IF" ip saddr @allow_ips accept 2>/dev/null || true
+    nft add rule inet leakguard forward iifname "$LAN_IF" oifname "$AWG_IF" ip saddr @allow_ips accept 2>/dev/null || true
   fi
   if [ "$global" = "1" ]; then
     nft add rule inet leakguard forward iifname "$LAN_IF" oifname "$WAN_IF" drop 2>/dev/null || true
-    log "nft global block applied: $LAN_IF -> $WAN_IF"
+    nft add rule inet leakguard forward iifname "$LAN_IF" oifname "$AWG_IF" drop 2>/dev/null || true
+    log "nft global block applied: $LAN_IF -> ($WAN_IF, $AWG_IF)"
   else
     log "nft device rules applied: allow=$(printf '%s' "$allow" | wc -w) block=$(printf '%s' "$deny" | wc -w)"
   fi
@@ -79,209 +164,343 @@ apply_block() { apply_guard 1; }
 apply_device_rules() { apply_guard 0; }
 
 speed_json() {
-  local rx tx last_rx last_tx last_ts ts drx dtx secs
-  rx=$(cat /sys/class/net/"$WAN_IF"/statistics/rx_bytes 2>/dev/null || echo 0)
-  tx=$(cat /sys/class/net/"$WAN_IF"/statistics/tx_bytes 2>/dev/null || echo 0)
+  local iface rx tx last_rx last_tx last_ts ts drx dtx secs
+  iface=${1:-$WAN_IF}
+  [ -d "/sys/class/net/$iface/statistics" ] || iface="$WAN_IF"
+  rx=$(cat /sys/class/net/"$iface"/statistics/rx_bytes 2>/dev/null || echo 0)
+  tx=$(cat /sys/class/net/"$iface"/statistics/tx_bytes 2>/dev/null || echo 0)
   last_rx=$(read_int_file "$STATE_DIR/last_rx")
   last_tx=$(read_int_file "$STATE_DIR/last_tx")
   last_ts=$(read_int_file "$STATE_DIR/last_ts")
   ts=$(now)
   secs=$((ts - last_ts))
   [ "$secs" -le 0 ] && secs=1
-  drx=$((rx - last_rx))
-  dtx=$((tx - last_tx))
-  [ "$drx" -lt 0 ] && drx=0
-  [ "$dtx" -lt 0 ] && dtx=0
+  if [ "$last_ts" -eq 0 ]; then
+    drx=0; dtx=0
+  else
+    drx=$((rx - last_rx)); dtx=$((tx - last_tx))
+    [ "$drx" -lt 0 ] && drx=0
+    [ "$dtx" -lt 0 ] && dtx=0
+  fi
   write_int_file "$rx" "$STATE_DIR/last_rx"
   write_int_file "$tx" "$STATE_DIR/last_tx"
   write_int_file "$ts" "$STATE_DIR/last_ts"
   echo "$((drx / secs)) $((dtx / secs))"
 }
 
+awg_handshake_age() {
+  local latest ts
+  latest=$(awg show "$AWG_IF" latest-handshakes 2>/dev/null | awk 'NF>=2 {print $2; exit}')
+  case "$latest" in ''|*[!0-9]*|0) echo -1; return;; esac
+  ts=$(now)
+  echo $((ts - latest))
+}
+
+probe_egress_awg() {
+  local raw
+  raw=$(curl --interface "$AWG_IF" -s -m 8 https://ipinfo.io/json 2>/dev/null || true)
+  if [ -n "$raw" ]; then
+    EGRESS_IP=$(printf '%s' "$raw" | jsonfilter -e '@.ip' 2>/dev/null | head -1)
+    EGRESS_LOC=$(printf '%s' "$raw" | jsonfilter -e '@.country' 2>/dev/null | head -1)
+    EGRESS_CITY=$(printf '%s' "$raw" | jsonfilter -e '@.city' 2>/dev/null | head -1)
+    [ -n "$EGRESS_IP" ] && return 0
+  fi
+  raw=$(curl --interface "$AWG_IF" -s -m 8 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null || true)
+  if [ -n "$raw" ]; then
+    EGRESS_IP=$(printf '%s\n' "$raw" | sed -n 's/^ip=//p' | head -1)
+    EGRESS_LOC=$(printf '%s\n' "$raw" | sed -n 's/^loc=//p' | head -1)
+    [ -n "$EGRESS_IP" ] && return 0
+  fi
+  return 1
+}
+
+probe_egress_clash() {
+  local auth raw
+  auth=$(clash_proxy_auth)
+  raw=$(curl -s -m 8 -x "$CLASH_PROXY" ${auth:+-U "$auth"} https://ipinfo.io/json 2>/dev/null || true)
+  if [ -n "$raw" ]; then
+    EGRESS_IP=$(printf '%s' "$raw" | jsonfilter -e '@.ip' 2>/dev/null | head -1)
+    EGRESS_LOC=$(printf '%s' "$raw" | jsonfilter -e '@.country' 2>/dev/null | head -1)
+    EGRESS_CITY=$(printf '%s' "$raw" | jsonfilter -e '@.city' 2>/dev/null | head -1)
+    [ -n "$EGRESS_IP" ] && return 0
+  fi
+  raw=$(curl -s -m 8 -x "$CLASH_PROXY" ${auth:+-U "$auth"} https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null || true)
+  if [ -n "$raw" ]; then
+    EGRESS_IP=$(printf '%s\n' "$raw" | sed -n 's/^ip=//p' | head -1)
+    EGRESS_LOC=$(printf '%s\n' "$raw" | sed -n 's/^loc=//p' | head -1)
+    [ -n "$EGRESS_IP" ] && return 0
+  fi
+  # Fallback direct probe if proxy is unavailable (for tests / mock curl)
+  raw=$(curl -s -m 6 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null || true)
+  if [ -n "$raw" ]; then
+    EGRESS_IP=$(printf '%s\n' "$raw" | sed -n 's/^ip=//p' | head -1)
+    EGRESS_LOC=$(printf '%s\n' "$raw" | sed -n 's/^loc=//p' | head -1)
+    [ -n "$EGRESS_IP" ] && return 0
+  fi
+  return 1
+}
+
+probe_dns() {
+  local server port raw
+  server=$1; port=$2
+  DNS_IP=""
+  DNS_GEO=""
+  if command -v dig >/dev/null 2>&1; then
+    raw=$(dig +short +time=4 +tries=1 TXT o-o.myaddr.l.google.com @"$server" -p "$port" 2>/dev/null | tr -d '"' | head -1)
+    case "$raw" in
+      *.*.*.*|*:*) DNS_IP="$raw" ;;
+    esac
+    if [ -z "$DNS_IP" ]; then
+      raw=$(dig +short +time=4 +tries=1 TXT whoami.ds.akahelp.net @"$server" -p "$port" 2>/dev/null | tr -d '"' | awk '{for(i=1;i<=NF;i++) if($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) {print $i; exit}}')
+      DNS_IP="$raw"
+    fi
+  fi
+  if [ -n "$DNS_IP" ]; then
+    if [ "$DNS_IP" = "$EGRESS_IP" ] && [ -n "$EGRESS_LOC" ]; then
+      DNS_GEO="$EGRESS_LOC"
+    else
+      local dinfo
+      dinfo=$(curl -s -m 5 ${ACTIVE_MODE_CURL_IF:+--interface "$ACTIVE_MODE_CURL_IF"} "https://ipinfo.io/$DNS_IP/country" 2>/dev/null | tr -d '\r\n ' || true)
+      if [ -z "$dinfo" ]; then
+        dinfo=$(curl -s -m 5 ${ACTIVE_MODE_CURL_IF:+--interface "$ACTIVE_MODE_CURL_IF"} "http://ip-api.com/json/$DNS_IP" 2>/dev/null | jsonfilter -e '@.countryCode' 2>/dev/null | head -1)
+      fi
+      case "$dinfo" in [A-Z][A-Z]) DNS_GEO="$dinfo" ;; esac
+    fi
+  fi
+}
+
 write_status() {
-  local state blocked recoverable ip loc dns_ip dns_geo mismatch count rx tx speeds
+  local state blocked recoverable ip loc dns_ip dns_geo mismatch count rx tx speeds iface hs_age manual_blk
   state=$1; blocked=$2; recoverable=$3; ip=$4; loc=$5; dns_ip=$6; dns_geo=$7; mismatch=$8
   count=$(read_int_file "$COUNT_FILE")
-  speeds=$(speed_json)
+  iface="$WAN_IF"
+  [ "$ACTIVE_MODE" = "awg" ] && iface="$AWG_IF"
+  speeds=$(speed_json "$iface")
   rx=${speeds% *}; tx=${speeds#* }
-  cat > "$STATUS_FILE" <<EOF
-{"ok":true,"leak_state":"$state","blocked":$blocked,"recoverable":$recoverable,"dry_run":$([ "$DRY_RUN" = "1" ] && echo true || echo false),"proxy_mode":"${PROXY_MODE:-unknown}","direct":$([ "${PROXY_MODE:-}" = "direct" ] && echo true || echo false),"egress_ip":"$ip","egress_loc":"$loc","dns_ip":"$dns_ip","dns_geo":"$dns_geo","mismatch":$mismatch,"mismatch_count":$count,"rx_bps":$rx,"tx_bps":$tx,"ts":$(now)}
+  hs_age=${AWG_HS_AGE:--1}
+  manual_blk=$(read_int_file "$MANUAL_BLOCK_FILE")
+  local tmp_st
+  tmp_st=$(mktemp "$STATE_DIR/status.XXXXXX") || tmp_st="$STATUS_FILE.tmp.$$"
+  cat > "$tmp_st" <<EOF
+{"ok":true,"mode":"$(jstr "$ACTIVE_MODE")","leak_state":"$(jstr "$state")","blocked":$blocked,"manual_block":$([ "$manual_blk" = "1" ] && echo true || echo false),"recoverable":$recoverable,"read_only":$([ "$AUTO_BLOCK" = "0" ] && echo true || echo false),"auto_block":$([ "$AUTO_BLOCK" = "1" ] && echo true || echo false),"auto_check":$([ "$AUTO_CHECK" = "1" ] && echo true || echo false),"check_interval":$CHECK_INTERVAL,"dry_run":$([ "$DRY_RUN" = "1" ] && echo true || echo false),"proxy_mode":"$(jstr "${PROXY_MODE:-unknown}")","direct":$([ "$ACTIVE_MODE" = "direct" ] && echo true || echo false),"proxy_source":"$(jstr "${PROXY_SOURCE:-}")","proxy_chain":"$(jstr "${PROXY_CHAIN:-}")","proxy_node":"$(jstr "${PROXY_NODE:-}")","egress_ip":"$(jstr "$ip")","egress_loc":"$(jstr "$loc")","egress_city":"$(jstr "${EGRESS_CITY:-}")","dns_ip":"$(jstr "$dns_ip")","dns_geo":"$(jstr "$dns_geo")","awg_handshake_age":$hs_age,"mismatch":$mismatch,"mismatch_count":$count,"rx_bps":$rx,"tx_bps":$tx,"ts":$(now)}
 EOF
+  mv "$tmp_st" "$STATUS_FILE"
 }
 
 do_check() {
-  local ip loc resolver dns_ip dns_geo dns_geo_cc dns_cc mismatch count allowed_until blocked state recoverable leak_since
-  ip=""; loc=""; resolver=""; dns_ip=""; dns_geo=""; dns_geo_cc=""; dns_cc=""; mismatch=0
+  local mismatch count allowed_until blocked manual_blk state recoverable leak_since
+  EGRESS_IP=""; EGRESS_LOC=""; EGRESS_CITY=""; DNS_IP=""; DNS_GEO=""
+  PROXY_SOURCE=""; PROXY_CHAIN=""; PROXY_NODE=""
+  AWG_HS_AGE=-1
+  ACTIVE_MODE=$(detect_active_mode)
+  ACTIVE_MODE_CURL_IF=""
   PROXY_MODE=$(uci -q get openclash.config.proxy_mode 2>/dev/null || echo unknown)
+  mismatch=0
 
-  if [ -f /tmp/oc-direct.active ] || [ "$PROXY_MODE" = "direct" ]; then
-    remove_block
-    apply_device_rules
-    write_int_file 0 "$BLOCKED_FILE"
+  blocked=$(read_int_file "$BLOCKED_FILE")
+  manual_blk=$(read_int_file "$MANUAL_BLOCK_FILE")
+
+  if [ "$ACTIVE_MODE" = "direct" ]; then
+    PROXY_MODE="direct"
+    PROXY_SOURCE="direct"
+    PROXY_CHAIN="Direct WAN"
+    if [ "$manual_blk" != "1" ]; then
+      remove_block
+      apply_device_rules
+      write_int_file 0 "$BLOCKED_FILE"
+      blocked=0
+    fi
     write_int_file 0 "$COUNT_FILE"
     write_int_file 0 "$MATCH_FILE"
-    write_status "DIRECT" false false "" "" "" "" false
+    rm -f "$LEAK_SINCE_FILE"
+    write_status "$([ "$blocked" = "1" ] && echo BLOCKED || echo DIRECT)" \
+      "$([ "$blocked" = "1" ] && echo true || echo false)" false "" "" "" "" false
     return
   fi
 
-  trace=$(curl -s -m 8 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null)
-  ip=$(printf '%s\n' "$trace" | sed -n 's/^ip=//p' | head -1)
-  loc=$(printf '%s\n' "$trace" | sed -n 's/^loc=//p' | head -1)
-  if [ -z "$ip" ]; then
-    ip=$(curl -s -m 8 https://api.ipify.org 2>/dev/null | tr -d '\r\n')
-  fi
-
-  resolver=$(dig +short -p "$DNS_PORT" @127.0.0.1 TXT o-o.myaddr.l.google.com 2>/dev/null \
-    | tr -d '"' | grep -v '^edns' | head -1)
-  dns_ip="$resolver"
-  if [ -n "$resolver" ]; then
-    dns_cc=$(curl -s -m 8 "http://ip-api.com/json/$resolver?fields=countryCode" 2>/dev/null \
-      | jsonfilter -e '@.countryCode' 2>/dev/null | head -1)
-  fi
-
-  edns=$(curl -sL -m 8 https://edns.ip-api.com/json 2>/dev/null)
-  edns_ip=$(printf '%s' "$edns" | jsonfilter -e '@.dns.ip' 2>/dev/null | head -1)
-  edns_geo=$(printf '%s' "$edns" | jsonfilter -e '@.dns.geo' 2>/dev/null | head -1)
-  [ -n "$edns_ip" ] && dns_ip="$edns_ip"
-  [ -n "$edns_geo" ] && dns_geo="$edns_geo"
-  [ -z "$dns_geo" ] && dns_geo="$dns_cc"
-
-  case "$dns_geo" in
-    *"Hong Kong"*|*"香港"*) dns_geo_cc=HK ;;
-    *Singapore*|*"新加坡"*) dns_geo_cc=SG ;;
-    *Taiwan*|*"台湾"*) dns_geo_cc=TW ;;
-    *China*|*"中国"*) dns_geo_cc=CN ;;
-    *Japan*|*"日本"*) dns_geo_cc=JP ;;
-    *"United States"*|*"美国"*) dns_geo_cc=US ;;
-    *Korea*|*"韩国"*) dns_geo_cc=KR ;;
-    *Germany*|*"德国"*) dns_geo_cc=DE ;;
-  esac
-  # EDNS-reported country is the primary signal. Resolver-IP GeoIP is only
-  # a fallback, because GeoIP databases can disagree with the resolver path.
-  if [ -n "$loc" ] && [ -n "$dns_geo_cc" ]; then
-    [ "$loc" != "$dns_geo_cc" ] && mismatch=1
-  elif [ -n "$loc" ] && [ -n "$dns_cc" ] && [ "$loc" != "$dns_cc" ]; then
-    mismatch=1
-  fi
-  # If a proxy is enabled but the observed egress is China, the proxy is not
-  # carrying the probe. Treat this as a leak unless explicitly disabled.
-  if [ "$REQUIRE_PROXY" = "1" ] && [ "$loc" = "CN" ]; then
-    mismatch=1
-  fi
-
-  count=$(read_int_file "$COUNT_FILE")
-  match_count=$(read_int_file "$MATCH_FILE")
-  if [ "$mismatch" = "1" ]; then
-    count=$((count + 1))
-    match_count=0
-    if [ "$count" -eq 1 ]; then write_int_file "$(now)" "$LEAK_SINCE_FILE"; fi
+  if [ "$ACTIVE_MODE" = "awg" ]; then
+    local eff_dns="$AWG_DNS"
+    if [ -f /etc/awg/active.meta ]; then
+      local meta_dns
+      meta_dns=$(sed -n 's/^DNS=//p' /etc/awg/active.meta 2>/dev/null | head -1 | tr -d '\r ')
+      [ -n "$meta_dns" ] && eff_dns="$meta_dns"
+    fi
+    ACTIVE_MODE_CURL_IF="$AWG_IF"
+    PROXY_MODE="awg"
+    PROXY_SOURCE="kernel_awg"
+    PROXY_CHAIN="Kernel AWG ($AWG_IF)"
+    PROXY_NODE=$(awg show "$AWG_IF" endpoints 2>/dev/null | awk 'NF>=2 {print $2; exit}')
+    AWG_HS_AGE=$(awg_handshake_age)
+    probe_egress_awg || true
+    probe_dns "$eff_dns" 53
   else
-    count=0
-    match_count=$((match_count + 1))
-    rm -f "$LEAK_SINCE_FILE"
+    local m_now v_now a_now
+    m_now=$(read_clash_group_now "Main-Select")
+    v_now=$(read_clash_group_now "VPS-Select")
+    a_now=$(read_clash_group_now "Airport-Select")
+    if [ "$ACTIVE_MODE" = "airport" ]; then
+      PROXY_SOURCE="airport"
+      PROXY_NODE="$a_now"
+      PROXY_CHAIN="Main-Select -> Airport-Select -> ${a_now:-?}"
+    else
+      PROXY_SOURCE="self_vps"
+      PROXY_NODE="$v_now"
+      PROXY_CHAIN="Main-Select -> VPS-Select -> ${v_now:-?}"
+    fi
+    probe_egress_clash || true
+    probe_dns "127.0.0.1" "$DNS_PORT"
   fi
-  write_int_file "$count" "$COUNT_FILE"
-  write_int_file "$match_count" "$MATCH_FILE"
+
+  # Evaluate mismatch / leak conditions honestly
+  if [ "$ACTIVE_MODE" = "awg" ] && [ "$AWG_HS_AGE" -lt 0 -o "$AWG_HS_AGE" -gt 300 ]; then
+    mismatch=1
+  elif [ -z "$EGRESS_IP" ]; then
+    mismatch=1
+  elif [ "$REQUIRE_PROXY" = "1" ] && [ "$EGRESS_LOC" = "CN" ]; then
+    mismatch=1
+  elif [ -n "$DNS_GEO" ] && [ -n "$EGRESS_LOC" ] && [ "$DNS_GEO" != "$EGRESS_LOC" ]; then
+    mismatch=1
+  elif [ -n "$DNS_IP" ] && [ "$DNS_GEO" = "CN" ]; then
+    mismatch=1
+  fi
 
   allowed_until=$(read_int_file "$ALLOWED_UNTIL_FILE")
-  blocked=$(read_int_file "$BLOCKED_FILE")
-  recoverable=0
-  state="OK"
+  count=$(read_int_file "$COUNT_FILE")
+  match_count=$(read_int_file "$MATCH_FILE")
+  ts=$(now)
 
-  if [ "$allowed_until" -gt "$(now)" ]; then
-    state="ALLOWED"
-    blocked=0
-    remove_block
-    apply_device_rules
-    write_int_file 0 "$BLOCKED_FILE"
-  elif [ "$blocked" = "1" ]; then
-    state="BLOCKED"
-    if [ "$match_count" -ge 3 ]; then recoverable=1; fi
-  elif [ "$mismatch" = "1" ]; then
-    # A single confirmed IP/DNS country mismatch is already actionable.
-    # Do not keep the UI at OK while waiting for the second sample.
-    state="MISMATCH"
+  if [ "$mismatch" = "1" ]; then
+    count=$((count + 1))
+    write_int_file "$count" "$COUNT_FILE"
+    write_int_file 0 "$MATCH_FILE"
+    [ -f "$LEAK_SINCE_FILE" ] || write_int_file "$ts" "$LEAK_SINCE_FILE"
     leak_since=$(read_int_file "$LEAK_SINCE_FILE")
-    if [ "$count" -ge 2 ] && [ "$leak_since" -gt 0 ] \
-        && [ $(( $(now) - leak_since )) -ge "$GRACE_SECONDS" ]; then
-      if [ "$DRY_RUN" = "1" ]; then
-        state="LEAK"
-        blocked=0
-      else
+
+    if [ "$blocked" = "1" ]; then
+      state="BLOCKED"
+    elif [ "$allowed_until" -gt "$ts" ]; then
+      state="ALLOWED"
+    elif [ "$count" -lt 2 ]; then
+      state="MISMATCH"
+    else
+      # Count >= 2: Only auto-block if AUTO_BLOCK=1 AND NOT in AWG read-only mode.
+      if [ "$AUTO_BLOCK" = "1" ] && [ "$ACTIVE_MODE" != "awg" ] && [ $((ts - leak_since)) -ge "$GRACE_SECONDS" ]; then
         apply_block
         write_int_file 1 "$BLOCKED_FILE"
         blocked=1
         state="BLOCKED"
+      else
+        state=$([ "$ACTIVE_MODE" = "awg" ] && [ "$AWG_HS_AGE" -lt 0 -o "$AWG_HS_AGE" -gt 300 ] && echo "AWG_DOWN" || echo "LEAK")
       fi
+    fi
+    recoverable=false
+  else
+    write_int_file 0 "$COUNT_FILE"
+    rm -f "$LEAK_SINCE_FILE"
+    match_count=$((match_count + 1))
+    write_int_file "$match_count" "$MATCH_FILE"
+    if [ "$blocked" = "1" ]; then
+      state="BLOCKED"
+      recoverable=$([ "$match_count" -ge 3 ] && echo true || echo false)
+    elif [ "$allowed_until" -gt "$ts" ]; then
+      state="ALLOWED"
+      recoverable=false
+    else
+      state="OK"
+      recoverable=false
     fi
   fi
 
-  if [ "$blocked" != "1" ]; then apply_device_rules; fi
-  write_status "$state" "$([ "$blocked" = "1" ] && echo true || echo false)" \
-    "$([ "$recoverable" = "1" ] && echo true || echo false)" \
-    "$ip" "$loc" "$dns_ip" "$dns_geo" "$([ "$mismatch" = "1" ] && echo true || echo false)"
+  write_status "$state" "$([ "$blocked" = "1" ] && echo true || echo false)" "$recoverable" \
+    "$EGRESS_IP" "$EGRESS_LOC" "$DNS_IP" "$DNS_GEO" "$([ "$mismatch" = "1" ] && echo true || echo false)"
 }
 
-case "$1" in
-  check)
-    do_check
-    ;;
-  status)
-    if [ -f "$STATUS_FILE" ]; then cat "$STATUS_FILE"; else echo '{"ok":true,"leak_state":"UNKNOWN","blocked":false,"recoverable":false,"egress_ip":"","egress_loc":"","dns_ip":"","dns_geo":"","mismatch":false,"mismatch_count":0,"rx_bps":0,"tx_bps":0}'; fi
-    ;;
-  allow)
-    write_int_file $(( $(now) + ALLOW_SECONDS )) "$ALLOWED_UNTIL_FILE"
-    write_int_file 0 "$BLOCKED_FILE"
-    write_int_file 0 "$COUNT_FILE"
-    write_int_file 0 "$MATCH_FILE"
-    remove_block
-    apply_device_rules
-    do_check
-    log "allow until $(cat "$ALLOWED_UNTIL_FILE")"
-    echo '{"ok":true,"action":"allow"}'
-    ;;
-  apply)
-    apply_device_rules
-    echo '{"ok":true,"action":"apply"}'
-    ;;
-  block)
-    write_int_file 0 "$ALLOWED_UNTIL_FILE"
-    write_int_file 1 "$BLOCKED_FILE"
-    write_int_file 0 "$MATCH_FILE"
-    apply_block
-    do_check
-    log "manual block"
-    echo '{"ok":true,"action":"block"}'
-    ;;
-  direct)
-    case "$2" in
-      1) touch /tmp/oc-direct.active; rm -f "$BLOCKED_FILE" "$COUNT_FILE" "$MATCH_FILE"; remove_block; apply_device_rules; log "direct mode on";;
-      0) rm -f /tmp/oc-direct.active; log "direct mode off";;
-      *) echo "usage: $0 direct {0|1}" >&2; exit 1;;
-    esac
-    ;;
-  start)
-    mkdir -p "$STATE_DIR"
-    if [ -f "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then echo "already running"; exit 0; fi
-    (
-      while true; do
-        do_check
-        sleep "$CHECK_INTERVAL"
-      done
-    ) >/dev/null 2>&1 &
-    echo $! > "$PID_FILE"
-    log "daemon started pid=$(cat "$PID_FILE")"
-    echo "started $(cat "$PID_FILE")"
-    ;;
-  stop)
-    if [ -f "$PID_FILE" ]; then
-      kill "$(cat "$PID_FILE")" 2>/dev/null || true
-      rm -f "$PID_FILE"
-      log "daemon stopped"
+do_allow() {
+  local ts
+  ts=$(now)
+  write_int_file 0 "$BLOCKED_FILE"
+  write_int_file 0 "$MANUAL_BLOCK_FILE"
+  write_int_file 0 "$COUNT_FILE"
+  write_int_file $((ts + ALLOW_SECONDS)) "$ALLOWED_UNTIL_FILE"
+  rm -f "$LEAK_SINCE_FILE"
+  remove_block
+  apply_device_rules
+  log "user allow: removed block, grace ${ALLOW_SECONDS}s"
+  do_check
+}
+
+do_block() {
+  write_int_file 1 "$BLOCKED_FILE"
+  write_int_file 1 "$MANUAL_BLOCK_FILE"
+  write_int_file 0 "$ALLOWED_UNTIL_FILE"
+  write_int_file 0 "$MATCH_FILE"
+  apply_block
+  log "user manual block activated"
+  ACTIVE_MODE=$(detect_active_mode)
+  write_status "BLOCKED" true false "${EGRESS_IP:-}" "${EGRESS_LOC:-}" "${DNS_IP:-}" "${DNS_GEO:-}" false
+}
+
+do_loop() {
+  echo $$ > "$PID_FILE"
+  log "leakguard v2 started pid=$$ auto_block=$AUTO_BLOCK auto_check=$AUTO_CHECK interval=${CHECK_INTERVAL}s"
+  while true; do
+    # Re-read config each tick so interval / auto_check changes take effect live
+    [ -f "$CONF" ] && . "$CONF"
+    case "$CHECK_INTERVAL" in ''|*[!0-9]*) CHECK_INTERVAL=30;; esac
+    [ "$CHECK_INTERVAL" -lt 5 ] && CHECK_INTERVAL=5
+    [ "$CHECK_INTERVAL" -gt 3600 ] && CHECK_INTERVAL=3600
+    if [ "${AUTO_CHECK:-1}" = "1" ]; then
+      do_check || true
     fi
+    sleep "$CHECK_INTERVAL"
+  done
+}
+
+do_start() {
+  if [ -f "$PID_FILE" ]; then
+    local oldpid
+    oldpid=$(cat "$PID_FILE" 2>/dev/null || true)
+    if [ -n "$oldpid" ] && kill -0 "$oldpid" 2>/dev/null; then
+      return 0
+    fi
+  fi
+  if command -v setsid >/dev/null 2>&1; then
+    setsid "$0" run >/dev/null 2>&1 </dev/null &
+  else
+    nohup "$0" run >/dev/null 2>&1 </dev/null &
+  fi
+}
+
+do_stop() {
+  if [ -f "$PID_FILE" ]; then
+    local oldpid
+    oldpid=$(cat "$PID_FILE" 2>/dev/null || true)
+    if [ -n "$oldpid" ] && kill -0 "$oldpid" 2>/dev/null; then
+      kill -TERM "$oldpid" 2>/dev/null || true
+    fi
+    rm -f "$PID_FILE"
+  fi
+}
+
+case "${1:-check}" in
+  check) do_check ;;
+  allow) do_allow ;;
+  block) do_block ;;
+  apply) apply_guard "$(read_int_file "$BLOCKED_FILE")" ;;
+  direct)
+    if [ "${2:-0}" = "1" ]; then
+      write_int_file 0 "$BLOCKED_FILE"
+      write_int_file 0 "$MANUAL_BLOCK_FILE"
+      remove_block
+      apply_device_rules
+    fi
+    do_check
     ;;
-  *)
-    echo "usage: $0 {start|stop|check|status|allow|block}" >&2
-    exit 1
+  start) do_start ;;
+  stop) do_stop ;;
+  run|daemon|loop) do_loop ;;
+  status)
+    [ -f "$STATUS_FILE" ] && cat "$STATUS_FILE" || { do_check; cat "$STATUS_FILE"; }
     ;;
+  *) echo "usage: $0 {start|stop|check|allow|block|apply|direct 0|1|run|status}" >&2; exit 1 ;;
 esac

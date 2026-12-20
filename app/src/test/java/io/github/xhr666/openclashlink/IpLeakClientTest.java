@@ -19,9 +19,9 @@ import java.util.HashSet;
 import java.util.Set;
 
 public class IpLeakClientTest {
-    // Captured from https://ipleak.net/json/ (no credentials involved).
+    // Sample JSON shape matching https://ipleak.net/json/ (RFC 3849 / RFC 5737 doc IPs only).
     private static final String CURRENT_JSON = "{"
-            + "\"as_number\":134835,\"isp_name\":\"Starry Network Limited\","
+            + "\"as_number\":64512,\"isp_name\":\"Example Transit ISP\","
             + "\"as_network\":\"2001:db8:80::/44\",\"country_code\":\"JP\","
             + "\"country_name\":\"Japan\",\"country_eu\":false,"
             + "\"registered_country_code\":\"HK\",\"registered_country_name\":\"Hong Kong\","
@@ -32,18 +32,18 @@ public class IpLeakClientTest {
             + "\"query_text\":\"2001:db8:89::1\","
             + "\"query_type\":\"myip\",\"query_date\":1797611805}";
 
-    // Captured from https://ipleak.net/json/example.com.
+    // Sample JSON shape matching https://ipleak.net/json/example.com.
     private static final String DOMAIN_JSON = "{\"ips\":{"
-            + "\"198.51.100.10\":{\"as_number\":13335,\"isp_name\":\"Cloudflare, Inc.\","
+            + "\"198.51.100.10\":{\"as_number\":64513,\"isp_name\":\"Example CDN, Inc.\","
             + "\"as_network\":\"198.51.100.0/24\",\"country_code\":null,\"country_name\":null,"
             + "\"registered_country_code\":\"US\",\"registered_country_name\":\"United States\","
             + "\"city_name\":null,\"time_zone\":null,\"ip\":\"198.51.100.10\"},"
-            + "\"2001:db8:10::1\":{\"as_number\":13335,"
-            + "\"isp_name\":\"Cloudflare, Inc.\",\"country_code\":\"US\","
+            + "\"2001:db8:10::1\":{\"as_number\":64513,"
+            + "\"isp_name\":\"Example CDN, Inc.\",\"country_code\":\"US\","
             + "\"country_name\":\"United States\",\"ip\":\"2001:db8:10::1\"}},"
             + "\"query_text\":\"example.com\",\"query_type\":\"domain\",\"query_date\":1797611820}";
 
-    // Captured from https://<session>-<label>.ipleak.net/dnsdetection/.
+    // Sample JSON shape matching https://<session>-<label>.ipleak.net/dnsdetection/.
     private static final String DNS_JSON = "{\"session\":\"b60477cdaa34445ef3d5c5acf2b09df203d18f4d\","
             + "\"ip\":{\"203.0.113.43\":2,\"203.0.113.54\":1,\"203.0.113.58\":1}}";
 
@@ -56,8 +56,8 @@ public class IpLeakClientTest {
         assertEquals(1, summary.addresses.size());
         IpLeakClient.IpInfo info = summary.addresses.get(0);
         assertEquals("2001:db8:89::1", info.ip);
-        assertEquals("AS134835", info.asn);
-        assertEquals("Starry Network Limited", info.isp);
+        assertEquals("AS64512", info.asn);
+        assertEquals("Example Transit ISP", info.isp);
         assertEquals("JP", info.countryCode);
         assertEquals("Japan", info.countryName);
         assertEquals("Hong Kong (HK)", info.registeredCountry);
@@ -66,8 +66,8 @@ public class IpLeakClientTest {
 
         String text = IpLeakClient.formatSummary(summary);
         assertTrue(text.contains("2001:db8:89::1"));
-        assertTrue(text.contains("AS134835"));
-        assertTrue(text.contains("Starry Network Limited"));
+        assertTrue(text.contains("AS64512"));
+        assertTrue(text.contains("Example Transit ISP"));
         assertTrue(text.contains("Japan"));
         assertTrue(text.contains("Tokyo"));
         assertTrue(text.contains("Asia/Tokyo"));
@@ -81,14 +81,14 @@ public class IpLeakClientTest {
         assertEquals("example.com", summary.queryText);
         assertEquals(2, summary.addresses.size());
         assertEquals("198.51.100.10", summary.addresses.get(0).ip);
-        assertEquals("AS13335", summary.addresses.get(0).asn);
-        assertEquals("Cloudflare, Inc.", summary.addresses.get(0).isp);
+        assertEquals("AS64513", summary.addresses.get(0).asn);
+        assertEquals("Example CDN, Inc.", summary.addresses.get(0).isp);
         assertEquals("US", summary.addresses.get(1).countryCode);
         String text = IpLeakClient.formatSummary(summary);
         assertTrue(text.contains("example.com"));
         assertTrue(text.contains("198.51.100.10"));
         assertTrue(text.contains("2001:db8:10::1"));
-        assertTrue(text.contains("Cloudflare"));
+        assertTrue(text.contains("Example CDN"));
     }
 
     @Test

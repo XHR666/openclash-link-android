@@ -1,0 +1,62 @@
+#!/bin/sh /etc/rc.common
+START=99
+STOP=10
+
+AWG_IF=awgtest
+AWG_CONF=/etc/awg/awgtest.conf
+AWG_META=/etc/awg/active.meta
+
+meta_get() {
+  [ -f "$AWG_META" ] || return 0
+  sed -n "s/^$1=//p" "$AWG_META" 2>/dev/null | head -1 | tr -d '\r '
+}
+
+lan_cidr() {
+  local ip
+  ip=$(uci -q get network.lan.ipaddr 2>/dev/null || echo "192.168.1.1/24")
+  case "$ip" in
+    */*)
+      local base mask
+      base=${ip%%/*}; mask=${ip#*/}
+      printf '%s.0/%s' "${base%.*}" "$mask"
+      ;;
+    *.*.*.*) printf '%s.0/24' "${ip%.*}" ;;
+    *) printf '192.168.1.0/24' ;;
+  esac
+}
+
+start() {
+  [ -f "$AWG_CONF" ] || return 0
+  local addr mtu dns cidr dns_net
+  addr=$(meta_get ADDRESS); [ -n "$addr" ] || addr="10.0.0.2/32"
+  mtu=$(meta_get MTU); [ -n "$mtu" ] || mtu="1280"
+  dns=$(meta_get DNS); [ -n "$dns" ] || dns="10.0.0.1"
+  dns_net="${dns%.*}.0/24"
+  cidr=$(lan_cidr)
+
+  ip link del "$AWG_IF" 2>/dev/null || true
+  ip link add dev "$AWG_IF" type amneziawg || return 1
+  awg setconf "$AWG_IF" "$AWG_CONF" || {
+    logger -t awg-router "awg setconf failed"
+    ip link del "$AWG_IF" 2>/dev/null || true
+    return 1
+  }
+  ip link set dev "$AWG_IF" mtu "$mtu" up
+  ip addr add "$addr" dev "$AWG_IF" 2>/dev/null || true
+  ip route replace "$dns_net" dev "$AWG_IF" scope link
+  ip rule del from "$cidr" lookup 200 priority 1000 2>/dev/null || true
+  ip rule add from "$cidr" lookup 200 priority 1000
+  ip route replace "$cidr" dev br-lan scope link table 200
+  ip route replace default dev "$AWG_IF" table 200
+}
+
+stop() {
+  local cidr dns dns_net
+  cidr=$(lan_cidr)
+  dns=$(meta_get DNS); [ -n "$dns" ] || dns="10.0.0.1"
+  dns_net="${dns%.*}.0/24"
+  ip rule del from "$cidr" lookup 200 priority 1000 2>/dev/null || true
+  ip route flush table 200 2>/dev/null || true
+  ip route del "$dns_net" dev "$AWG_IF" 2>/dev/null || true
+  ip link del "$AWG_IF" 2>/dev/null || true
+}

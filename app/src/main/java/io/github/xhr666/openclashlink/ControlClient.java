@@ -43,8 +43,7 @@ public class ControlClient {
     private JSONObject get(String action, String key, String value) throws Exception {
         if (!isConfigured()) throw new IllegalStateException("LeakGuard 控制端未配置");
         StringBuilder url = new StringBuilder(baseUrl)
-                .append("?t=").append(URLEncoder.encode(token, "UTF-8"))
-                .append("&action=").append(URLEncoder.encode(action, "UTF-8"));
+                .append("?action=").append(URLEncoder.encode(action, "UTF-8"));
         if (key != null) url.append("&key=").append(URLEncoder.encode(key, "UTF-8"));
         if (value != null) url.append("&value=").append(URLEncoder.encode(value, "UTF-8"));
         return request(url.toString(), action);
@@ -52,21 +51,26 @@ public class ControlClient {
 
     private JSONObject request(String url, String action) throws Exception {
         HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
-        conn.setConnectTimeout(8000);
-        conn.setReadTimeout(30000);
-        conn.setRequestProperty("Accept", "application/json");
-        int code = conn.getResponseCode();
-        InputStream input = code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream();
-        StringBuilder sb = new StringBuilder();
-        if (input != null) {
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = reader.readLine()) != null) sb.append(line).append('\n');
+        try {
+            conn.setConnectTimeout(8000);
+            conn.setReadTimeout(30000);
+            conn.setRequestProperty("Accept", "application/json");
+            conn.setRequestProperty("Authorization", "Bearer " + token);
+            int code = conn.getResponseCode();
+            InputStream input = code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream();
+            StringBuilder sb = new StringBuilder();
+            if (input != null) {
+                try (BufferedReader reader = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = reader.readLine()) != null) sb.append(line).append('\n');
+                }
             }
+            AppLog.log("control", action + " -> " + code);
+            if (code < 200 || code >= 300) throw new IllegalStateException("HTTP " + code + ": " + sb);
+            return parse(action, sb.toString());
+        } finally {
+            conn.disconnect();
         }
-        AppLog.log("control", action + " -> " + code);
-        if (code < 200 || code >= 300) throw new IllegalStateException("HTTP " + code + ": " + sb);
-        return parse(action, sb.toString());
     }
 
     private static JSONObject parse(String action, String body) throws Exception {
@@ -91,14 +95,14 @@ public class ControlClient {
         if (body == null) body = "";
         byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
         if (bytes.length > 262144) throw new IllegalArgumentException("YAML 太大（上限 256 KB）");
-        String url = baseUrl + "?t=" + URLEncoder.encode(token, "UTF-8")
-                + "&action=" + URLEncoder.encode(action, "UTF-8");
+        String url = baseUrl + "?action=" + URLEncoder.encode(action, "UTF-8");
         HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
         conn.setConnectTimeout(10000);
         conn.setReadTimeout(readTimeoutMs);
         conn.setRequestMethod("POST");
         conn.setDoOutput(true);
         conn.setRequestProperty("Accept", "application/json");
+        conn.setRequestProperty("Authorization", "Bearer " + token);
         conn.setRequestProperty("Content-Type", "text/yaml; charset=utf-8");
         conn.setFixedLengthStreamingMode(bytes.length);
         try (java.io.OutputStream os = conn.getOutputStream()) {
@@ -148,9 +152,9 @@ public class ControlClient {
     }
 
     public JSONObject lgSet(String allowIps, String blockIps) throws Exception {
+        if (!isConfigured()) throw new IllegalStateException("LeakGuard 控制端未配置");
         StringBuilder url = new StringBuilder(baseUrl)
-                .append("?t=").append(URLEncoder.encode(token, "UTF-8"))
-                .append("&action=lg_set")
+                .append("?action=lg_set")
                 .append("&allow_ips=").append(URLEncoder.encode(allowIps, "UTF-8"))
                 .append("&block_ips=").append(URLEncoder.encode(blockIps, "UTF-8"));
         return request(url.toString(), "lg_set");
@@ -162,9 +166,9 @@ public class ControlClient {
 
     public JSONObject aclSet(String mode, String blackIps, String blackMacs,
                              String whiteIps, String whiteMacs) throws Exception {
+        if (!isConfigured()) throw new IllegalStateException("LeakGuard 控制端未配置");
         StringBuilder url = new StringBuilder(baseUrl)
-                .append("?t=").append(URLEncoder.encode(token, "UTF-8"))
-                .append("&action=acl_set")
+                .append("?action=acl_set")
                 .append("&mode=").append(URLEncoder.encode(mode, "UTF-8"))
                 .append("&black_ips=").append(URLEncoder.encode(blackIps, "UTF-8"))
                 .append("&black_macs=").append(URLEncoder.encode(blackMacs, "UTF-8"))
@@ -174,7 +178,9 @@ public class ControlClient {
     }
 
     public JSONObject useConfig(String name) throws Exception {
-        return get("config_use", "name", name);
+        if (!isConfigured()) throw new IllegalStateException("LeakGuard 控制端未配置");
+        String url = baseUrl + "?action=config_use&name=" + URLEncoder.encode(name, "UTF-8");
+        return request(url, "config_use");
     }
 
     public JSONObject configList() throws Exception {
@@ -194,7 +200,9 @@ public class ControlClient {
     }
 
     public JSONObject runMode(String mode) throws Exception {
-        return get("run_mode", "value", mode);
+        if (!isConfigured()) throw new IllegalStateException("LeakGuard 控制端未配置");
+        String url = baseUrl + "?action=run_mode&value=" + URLEncoder.encode(mode, "UTF-8");
+        return request(url, "run_mode");
     }
 
     public JSONObject action(String action) throws Exception {
@@ -204,13 +212,13 @@ public class ControlClient {
     public JSONObject saveConfig(String name, String yaml) throws Exception {
         if (!isConfigured()) throw new IllegalStateException("LeakGuard 控制端未配置");
         if (yaml == null || yaml.length() < 16) throw new IllegalArgumentException("配置内容为空");
-        String url = baseUrl + "?t=" + URLEncoder.encode(token, "UTF-8")
-                + "&action=config_save&name=" + URLEncoder.encode(name, "UTF-8");
+        String url = baseUrl + "?action=config_save&name=" + URLEncoder.encode(name, "UTF-8");
         HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
         conn.setConnectTimeout(10000);
         conn.setReadTimeout(45000);
         conn.setRequestMethod("POST");
         conn.setDoOutput(true);
+        conn.setRequestProperty("Authorization", "Bearer " + token);
         conn.setRequestProperty("Content-Type", "text/yaml; charset=utf-8");
         byte[] body = yaml.getBytes(StandardCharsets.UTF_8);
         conn.setFixedLengthStreamingMode(body.length);

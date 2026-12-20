@@ -1,0 +1,702 @@
+#!/bin/sh
+# OpenClash Link Mode Manager
+# Manages transitions between: awg | hy2 | airport | direct
+# Guarantees: lock-protected, atomic backup before change, real read-back
+# verification, automatic rollback on failure, never touches LAN IP/WiFi/SSH/uhttpd.
+
+set -u
+umask 077
+
+LIB_DIR=${OCLINK_LIB_DIR:-/usr/lib/oclink}
+[ -f "$LIB_DIR/oc-json.sh" ] && . "$LIB_DIR/oc-json.sh"
+[ -f "$(dirname "$0")/oc-json.sh" ] && . "$(dirname "$0")/oc-json.sh"
+
+STATE_DIR=${OC_MODE_STATE_DIR:-/tmp/oc-mode}
+TASK_FILE="$STATE_DIR/task.json"
+LOCK_FILE="$STATE_DIR/switch.lock"
+BACKUP_DIR="$STATE_DIR/backup-prev"
+HISTORY_LOG="$STATE_DIR/mode.log"
+
+AWG_IF=${AWG_IF:-awgtest}
+AWG_CONF=${AWG_CONF:-/etc/awg/awgtest.conf}
+AWG_META=${AWG_META:-/etc/awg/active.meta}
+AWG_INIT=${AWG_INIT:-/etc/init.d/awg-router}
+AWG_DNS_DEFAULT=${AWG_DNS_DEFAULT:-10.0.0.1}
+OC_INIT=${OC_INIT:-/etc/init.d/openclash}
+LG_INIT=${LG_INIT:-/etc/init.d/leakguard}
+LG_BIN=${LG_BIN:-/usr/sbin/leakguard}
+FW_INIT=${FW_INIT:-/etc/init.d/firewall}
+DNS_INIT=${DNS_INIT:-/etc/init.d/dnsmasq}
+CLASH_API=${CLASH_API:-http://127.0.0.1:9090}
+CLASH_PROXY=${CLASH_PROXY:-http://127.0.0.1:7890}
+CLASH_CORE=${CLASH_CORE:-/etc/openclash/core/clash_meta}
+OC_CFG_DEFAULT=${OC_CFG_DEFAULT:-/etc/openclash/config/config.yaml}
+UCI_CONFIG_DIR=${UCI_CONFIG_DIR:-/etc/config}
+SIMULATE_FAIL_STAGE=${OC_MODE_SIMULATE_FAIL_STAGE:-}
+
+mkdir -p "$STATE_DIR"
+
+log() { echo "$(date '+%F %T') $*" >> "$HISTORY_LOG"; }
+now_ts() { date +%s; }
+
+uci_get() { uci -q get "$1" 2>/dev/null || true; }
+
+lan_ip() {
+  local ip
+  ip=$(uci_get network.lan.ipaddr)
+  ip=${ip%%/*}
+  [ -n "$ip" ] || ip="192.168.1.1"
+  printf '%s' "$ip"
+}
+
+lan_cidr() {
+  local ip
+  ip=$(uci_get network.lan.ipaddr)
+  case "$ip" in
+    */*)
+      local base mask
+      base=${ip%%/*}; mask=${ip#*/}
+      printf '%s.0/%s' "${base%.*}" "$mask"
+      ;;
+    *.*.*.*)
+      printf '%s.0/24' "${ip%.*}"
+      ;;
+    *)
+      printf '192.168.1.0/24'
+      ;;
+  esac
+}
+
+oc_cfg_path() {
+  local c
+  c=$(uci_get openclash.config.config_path)
+  [ -n "$c" ] && [ -f "$c" ] && { printf '%s' "$c"; return; }
+  printf '%s' "$OC_CFG_DEFAULT"
+}
+
+oc_secret() {
+  local sec c
+  sec=$(uci_get openclash.config.dashboard_password)
+  [ -n "$sec" ] && { printf '%s' "$sec"; return; }
+  c=$(oc_cfg_path)
+  [ -f "$c" ] || return 0
+  sed -n 's/^secret:[[:space:]]*//p' "$c" 2>/dev/null | head -1 | tr -d "\"'\r "
+}
+
+oc_proxy_auth() {
+  local en u p c
+  en=$(uci_get openclash.@authentication[0].enabled)
+  if [ "$en" = "1" ]; then
+    u=$(uci_get openclash.@authentication[0].username)
+    p=$(uci_get openclash.@authentication[0].password)
+    if [ -n "$u" ] && [ -n "$p" ]; then
+      printf '%s:%s' "$u" "$p"
+      return 0
+    fi
+  fi
+  c=$(oc_cfg_path)
+  [ -f "$c" ] || return 0
+  awk '/^authentication:/{a=1; next} a && /^[[:space:]]*-/{gsub(/^[[:space:]]*-[[:space:]]*["'"'"']?|["'"'"'\r]+$/,""); print; exit} a && /^[^[:space:]]/{exit}' "$c" 2>/dev/null
+}
+
+clash_api_get() {
+  local sec
+  sec=$(oc_secret)
+  curl -s --connect-timeout 1 -m 2 ${sec:+-H "Authorization: Bearer $sec"} "$CLASH_API$1" 2>/dev/null || true
+}
+
+clash_api_put() {
+  local sec code
+  sec=$(oc_secret)
+  code=$(curl -s -m 5 -o /dev/null -w '%{http_code}' -X PUT \
+    ${sec:+-H "Authorization: Bearer $sec"} \
+    -H 'Content-Type: application/json' \
+    --data "$2" "$CLASH_API$1" 2>/dev/null)
+  printf '%s' "${code:-000}"
+}
+
+clash_group_now() {
+  local raw
+  raw=$(clash_api_get "/proxies/$1")
+  [ -n "$raw" ] || return 0
+  printf '%s' "$raw" | jsonfilter -e '@.now' 2>/dev/null | head -1
+}
+
+awg_dns_ip() {
+  if [ -f "$AWG_META" ]; then
+    local d
+    d=$(sed -n 's/^DNS=//p' "$AWG_META" 2>/dev/null | head -1 | tr -d '\r ')
+    [ -n "$d" ] && { printf '%s' "$d"; return; }
+  fi
+  printf '%s' "$AWG_DNS_DEFAULT"
+}
+
+awg_profile_name() {
+  if [ -f "$AWG_META" ]; then
+    local n
+    n=$(sed -n 's/^NAME=//p' "$AWG_META" 2>/dev/null | head -1 | tr -d '\r')
+    [ -n "$n" ] && { printf '%s' "$n"; return; }
+  fi
+  printf 'default-vps'
+}
+
+awg_is_active() {
+  ip link show "$AWG_IF" >/dev/null 2>&1 && ip rule 2>/dev/null | grep -q 'lookup 200'
+}
+
+openclash_is_running() {
+  # Lock-free check: NEVER call `/etc/init.d/openclash status` (blocks on /var/lock/openclash.lock!)
+  pidof clash >/dev/null 2>&1 || pidof clash_meta >/dev/null 2>&1
+}
+
+detect_mode() {
+  if [ -f /tmp/oc-direct.active ]; then
+    echo "direct"
+    return
+  fi
+  if awg_is_active; then
+    echo "awg"
+    return
+  fi
+  if openclash_is_running; then
+    local main_now
+    main_now=$(clash_group_now "Main-Select")
+    case "$main_now" in
+      *Airport*|*airport*) echo "airport" ;;
+      *) echo "hy2" ;;
+    esac
+    return
+  fi
+  echo "direct"
+}
+
+write_task() {
+  # write_task <task_id> <from> <to> <state> <stage> <progress> <message> <error> <rolled_back>
+  local tid="$1" from="$2" to="$3" st="$4" stage="$5" prog="$6" msg="$7" err="$8" rb="$9"
+  cat > "$TASK_FILE.tmp" <<EOF
+{"ok":true,"task_id":$(json_str "$tid"),"from":$(json_str "$from"),"to":$(json_str "$to"),"state":$(json_str "$st"),"stage":$(json_str "$stage"),"progress":$(json_int "$prog" 0),"message":$(json_str "$msg"),"error":$(json_str "$err"),"rolled_back":$(json_bool "$rb"),"updated_at":$(now_ts)}
+EOF
+  mv "$TASK_FILE.tmp" "$TASK_FILE"
+}
+
+ensure_dns_hijack() {
+  local enable="$1" lip
+  lip=$(lan_ip)
+  uci -q delete firewall.oclink_dns_redirect 2>/dev/null || true
+  if [ "$enable" = "1" ]; then
+    uci set firewall.oclink_dns_redirect=redirect
+    uci set firewall.oclink_dns_redirect.name='OCLink-LAN-DNS-Redirect'
+    uci set firewall.oclink_dns_redirect.src='lan'
+    uci set firewall.oclink_dns_redirect.proto='tcp udp'
+    uci set firewall.oclink_dns_redirect.src_dip="!$lip"
+    uci set firewall.oclink_dns_redirect.src_dport='53'
+    uci set firewall.oclink_dns_redirect.dest_port='53'
+    uci set firewall.oclink_dns_redirect.target='DNAT'
+  fi
+}
+
+backup_state() {
+  local cur_mode
+  cur_mode=$(detect_mode)
+  rm -rf "$BACKUP_DIR"
+  mkdir -p "$BACKUP_DIR"
+  echo "$cur_mode" > "$BACKUP_DIR/mode"
+  echo "$(now_ts)" > "$BACKUP_DIR/ts"
+  [ -f "$UCI_CONFIG_DIR/dhcp" ] && cp "$UCI_CONFIG_DIR/dhcp" "$BACKUP_DIR/dhcp"
+  [ -f "$UCI_CONFIG_DIR/firewall" ] && cp "$UCI_CONFIG_DIR/firewall" "$BACKUP_DIR/firewall"
+  [ -f "$UCI_CONFIG_DIR/openclash" ] && cp "$UCI_CONFIG_DIR/openclash" "$BACKUP_DIR/openclash"
+  [ -f "$AWG_CONF" ] && cp "$AWG_CONF" "$BACKUP_DIR/awgtest.conf" && chmod 600 "$BACKUP_DIR/awgtest.conf"
+  [ -f "$AWG_META" ] && cp "$AWG_META" "$BACKUP_DIR/active.meta"
+  if openclash_is_running; then
+    clash_group_now "Main-Select" > "$BACKUP_DIR/main_select" 2>/dev/null || true
+  fi
+  log "snapshot saved: mode=$cur_mode"
+}
+
+apply_awg() {
+  local dns_srv cidr
+  dns_srv=$(awg_dns_ip)
+  cidr=$(lan_cidr)
+
+  [ -f "$AWG_CONF" ] || { LAST_ERR="AWG 配置文件不存在 ($AWG_CONF)"; return 1; }
+  [ -x "$AWG_INIT" ] || { LAST_ERR="AWG 服务脚本不存在 ($AWG_INIT)"; return 1; }
+
+  rm -f /tmp/oc-direct.active
+  "$OC_INIT" stop >/dev/null 2>&1 || true
+  "$OC_INIT" disable >/dev/null 2>&1 || true
+
+  uci -q delete firewall.awg 2>/dev/null || true
+  uci -q delete firewall.awg_forward 2>/dev/null || true
+  uci set firewall.awg=zone
+  uci set firewall.awg.name='awg'
+  uci add_list firewall.awg.device="$AWG_IF"
+  uci set firewall.awg.input='REJECT'
+  uci set firewall.awg.output='ACCEPT'
+  uci set firewall.awg.forward='REJECT'
+  uci set firewall.awg.masq='1'
+  uci set firewall.awg.mtu_fix='1'
+  uci set firewall.awg_forward=forwarding
+  uci set firewall.awg_forward.src='lan'
+  uci set firewall.awg_forward.dest='awg'
+  ensure_dns_hijack 1
+  uci commit firewall
+
+  uci -q delete dhcp.@dnsmasq[0].server 2>/dev/null || true
+  uci add_list "dhcp.@dnsmasq[0].server=$dns_srv"
+  uci set dhcp.@dnsmasq[0].noresolv='1'
+  uci set dhcp.@dnsmasq[0].dns_redirect='1'
+  uci commit dhcp
+
+  "$AWG_INIT" enable >/dev/null 2>&1 || true
+  "$AWG_INIT" restart >/tmp/oc-mode-awg.log 2>&1 || "$AWG_INIT" start >/tmp/oc-mode-awg.log 2>&1 || {
+    LAST_ERR="启动 awg-router 失败"
+    return 1
+  }
+  "$FW_INIT" reload >/dev/null 2>&1 || true
+  "$DNS_INIT" restart >/dev/null 2>&1 || true
+  return 0
+}
+
+verify_awg() {
+  local i hs dns_srv
+  dns_srv=$(awg_dns_ip)
+  if [ "$SIMULATE_FAIL_STAGE" = "verify_awg" ]; then
+    LAST_ERR="模拟校验失败 (verify_awg)"
+    return 1
+  fi
+  ip link show "$AWG_IF" >/dev/null 2>&1 || { LAST_ERR="AWG 接口 $AWG_IF 未启动"; return 1; }
+  ip rule 2>/dev/null | grep -q 'lookup 200' || { LAST_ERR="策略路由 lookup 200 未生效"; return 1; }
+  ip route show table 200 2>/dev/null | grep -q "dev $AWG_IF" || { LAST_ERR="table 200 缺少 $AWG_IF 默认路由"; return 1; }
+
+  # Trigger handshake if fresh interface
+  ping -c 1 -W 3 "$dns_srv" >/dev/null 2>&1 || true
+  i=0
+  while [ "$i" -lt 10 ]; do
+    hs=$(awg show "$AWG_IF" latest-handshakes 2>/dev/null | awk 'NF>=2 {print $2; exit}')
+    case "$hs" in
+      ''|0|*[!0-9]*) ;;
+      *) break ;;
+    esac
+    ping -c 1 -W 2 "$dns_srv" >/dev/null 2>&1 || true
+    sleep 1
+    i=$((i + 1))
+  done
+  case "${hs:-0}" in
+    ''|0|*[!0-9]*)
+      LAST_ERR="AWG 握手未建立（请检查 VPS 端点与密钥）"
+      return 1
+      ;;
+  esac
+
+  if ! curl --interface "$AWG_IF" -s -m 8 https://www.cloudflare.com/cdn-cgi/trace >/dev/null 2>&1; then
+    if ! ping -c 2 -W 3 "$dns_srv" >/dev/null 2>&1; then
+      LAST_ERR="AWG 隧道已握手但连通性探针失败"
+      return 1
+    fi
+  fi
+  return 0
+}
+
+apply_openclash_mode() {
+  local target_mode="$1" run_mode="${2:-enhanced}" target_node="${3:-}"
+  local cfg en_mode
+  cfg=$(oc_cfg_path)
+  [ -f "$cfg" ] || { LAST_ERR="OpenClash 配置文件不存在 ($cfg)"; return 1; }
+  if [ -x "$CLASH_CORE" ]; then
+    "$CLASH_CORE" -t -f "$cfg" -d /etc/openclash >/tmp/oc-mode-validate.log 2>&1 || {
+      LAST_ERR="OpenClash 配置校验失败"
+      return 1
+    }
+  fi
+
+  case "$run_mode" in
+    tun) en_mode="fake-ip-tun" ;;
+    mixed) en_mode="fake-ip-mix" ;;
+    *) en_mode="fake-ip"; run_mode="enhanced" ;;
+  esac
+
+  # Fast-path: if already running OpenClash with matching en_mode and no AWG active,
+  # switch Main-Select hot without restarting Mihomo (zero disconnect!).
+  local cur_en need_fw_reload=0
+  cur_en=$(uci_get openclash.config.en_mode)
+  if openclash_is_running && ! awg_is_active && [ ! -f /tmp/oc-direct.active ] && [ "$cur_en" = "$en_mode" ]; then
+    if clash_api_get "/configs" | grep -q '"mode"'; then
+      return 0
+    fi
+  fi
+
+  # Stop OpenClash BEFORE firewall reload to avoid OpenClash's firewall include hook
+  # deadlocking /var/lock/openclash.lock against subsequent openclash enable/restart!
+  rm -f /tmp/oc-direct.active /tmp/openclash.change
+  if openclash_is_running; then
+    "$OC_INIT" stop >/tmp/oc-mode-openclash-stop.log 2>&1 || true
+    sleep 1
+  fi
+  "$AWG_INIT" stop >/dev/null 2>&1 || true
+  "$AWG_INIT" disable >/dev/null 2>&1 || true
+  ip rule del from "$(lan_cidr)" lookup 200 priority 1000 2>/dev/null || true
+  ip route flush table 200 2>/dev/null || true
+  ip link del "$AWG_IF" 2>/dev/null || true
+
+  if uci -q get firewall.awg >/dev/null 2>&1; then
+    uci -q delete firewall.awg 2>/dev/null || true
+    uci -q delete firewall.awg_forward 2>/dev/null || true
+  fi
+  ensure_dns_hijack 1
+  uci commit firewall
+  need_fw_reload=1
+
+  uci -q delete dhcp.@dnsmasq[0].server 2>/dev/null || true
+  uci set dhcp.@dnsmasq[0].noresolv='0'
+  uci commit dhcp
+
+  uci set openclash.config.enable='1'
+  uci set openclash.config.proxy_mode='rule'
+  uci set openclash.config.china_ip_route='0'
+  uci set openclash.config.en_mode="$en_mode"
+  uci set openclash.config.operation_mode='fake-ip'
+  if [ "$run_mode" = "tun" ] || [ "$run_mode" = "mixed" ]; then
+    [ -c /dev/net/tun ] || { LAST_ERR="路由器缺少 /dev/net/tun 内核设备，不支持 TUN"; return 1; }
+    uci set openclash.config.stack_type='gvisor'
+  fi
+  uci commit openclash
+
+  [ "$need_fw_reload" = "1" ] && "$FW_INIT" reload >/dev/null 2>&1 || true
+  "$DNS_INIT" restart >/dev/null 2>&1 || true
+  "$OC_INIT" enable >/dev/null 2>&1 || true
+  "$OC_INIT" start >/tmp/oc-mode-openclash.log 2>&1 || {
+    LAST_ERR="启动 OpenClash 失败"
+    return 1
+  }
+  return 0
+}
+
+verify_openclash_mode() {
+  local target_mode="$1" run_mode="${2:-enhanced}" target_node="${3:-}"
+  local want_group i code got_group auth
+  want_group="VPS-Select"
+  [ "$target_mode" = "airport" ] && want_group="Airport-Select"
+
+  if [ "$SIMULATE_FAIL_STAGE" = "verify_openclash" ]; then
+    LAST_ERR="模拟校验失败 (verify_openclash)"
+    return 1
+  fi
+
+  i=0
+  while [ "$i" -lt 35 ]; do
+    if clash_api_get "/configs" | grep -q '"mode"'; then
+      break
+    fi
+    sleep 1
+    i=$((i + 1))
+  done
+  if ! clash_api_get "/configs" | grep -q '"mode"'; then
+    LAST_ERR="等待 OpenClash API (:9090) 超时"
+    return 1
+  fi
+
+  code=$(clash_api_put "/proxies/Main-Select" "{\"name\":\"$want_group\"}")
+  if [ "$code" != "200" ] && [ "$code" != "204" ]; then
+    LAST_ERR="切换 Main-Select 到 $want_group 失败 (HTTP $code)"
+    return 1
+  fi
+  if [ -n "$target_node" ]; then
+    clash_api_put "/proxies/$want_group" "{\"name\":$(json_str "$target_node")}" >/dev/null 2>&1 || true
+  fi
+
+  got_group=$(clash_group_now "Main-Select")
+  if [ "$got_group" != "$want_group" ]; then
+    LAST_ERR="Main-Select 回读不匹配（期望 $want_group，实际 ${got_group:-空}）"
+    return 1
+  fi
+
+  if [ "$run_mode" = "tun" ] || [ "$run_mode" = "mixed" ]; then
+    i=0
+    while [ "$i" -lt 15 ]; do
+      ip link show utun >/dev/null 2>&1 && break
+      sleep 1
+      i=$((i + 1))
+    done
+    ip link show utun >/dev/null 2>&1 || {
+      LAST_ERR="TUN 接口 utun 未就绪"
+      return 1
+    }
+  fi
+
+  if awg_is_active; then
+    LAST_ERR="AWG 接口未清理干净"
+    return 1
+  fi
+
+  auth=$(oc_proxy_auth)
+  if ! curl -s -m 10 -x "$CLASH_PROXY" ${auth:+-U "$auth"} https://www.cloudflare.com/cdn-cgi/trace >/dev/null 2>&1; then
+    LAST_ERR="代理出口连通性探针失败 ($want_group)"
+    return 1
+  fi
+  return 0
+}
+
+apply_direct() {
+  "$AWG_INIT" stop >/dev/null 2>&1 || true
+  "$AWG_INIT" disable >/dev/null 2>&1 || true
+  ip rule del from "$(lan_cidr)" lookup 200 priority 1000 2>/dev/null || true
+  ip route flush table 200 2>/dev/null || true
+  ip link del "$AWG_IF" 2>/dev/null || true
+
+  "$OC_INIT" stop >/dev/null 2>&1 || true
+  "$OC_INIT" disable >/dev/null 2>&1 || true
+
+  uci -q delete firewall.awg 2>/dev/null || true
+  uci -q delete firewall.awg_forward 2>/dev/null || true
+  ensure_dns_hijack 0
+  uci commit firewall
+
+  uci -q delete dhcp.@dnsmasq[0].server 2>/dev/null || true
+  uci set dhcp.@dnsmasq[0].noresolv='0'
+  uci commit dhcp
+
+  touch /tmp/oc-direct.active
+  "$FW_INIT" reload >/dev/null 2>&1 || true
+  "$DNS_INIT" restart >/dev/null 2>&1 || true
+  return 0
+}
+
+verify_direct() {
+  if awg_is_active || openclash_is_running; then
+    LAST_ERR="直连模式仍有代理服务运行"
+    return 1
+  fi
+  return 0
+}
+
+do_rollback_internal() {
+  if [ ! -f "$BACKUP_DIR/mode" ]; then
+    LAST_ERR="没有可用的回滚快照"
+    return 1
+  fi
+  local prev_mode prev_main
+  prev_mode=$(cat "$BACKUP_DIR/mode" 2>/dev/null | head -1)
+  prev_main=$(cat "$BACKUP_DIR/main_select" 2>/dev/null | head -1 || true)
+  log "rolling back to prev_mode=$prev_mode"
+
+  "$AWG_INIT" stop >/dev/null 2>&1 || true
+  "$OC_INIT" stop >/dev/null 2>&1 || true
+  ip rule del from "$(lan_cidr)" lookup 200 priority 1000 2>/dev/null || true
+  ip route flush table 200 2>/dev/null || true
+  ip link del "$AWG_IF" 2>/dev/null || true
+  rm -f /tmp/oc-direct.active
+
+  [ -f "$BACKUP_DIR/dhcp" ] && cp "$BACKUP_DIR/dhcp" "$UCI_CONFIG_DIR/dhcp"
+  [ -f "$BACKUP_DIR/firewall" ] && cp "$BACKUP_DIR/firewall" "$UCI_CONFIG_DIR/firewall"
+  [ -f "$BACKUP_DIR/openclash" ] && cp "$BACKUP_DIR/openclash" "$UCI_CONFIG_DIR/openclash"
+  [ -f "$BACKUP_DIR/awgtest.conf" ] && cp "$BACKUP_DIR/awgtest.conf" "$AWG_CONF" && chmod 600 "$AWG_CONF"
+  [ -f "$BACKUP_DIR/active.meta" ] && cp "$BACKUP_DIR/active.meta" "$AWG_META"
+
+  "$FW_INIT" reload >/dev/null 2>&1 || true
+  "$DNS_INIT" restart >/dev/null 2>&1 || true
+
+  case "$prev_mode" in
+    awg)
+      "$OC_INIT" disable >/dev/null 2>&1 || true
+      "$AWG_INIT" enable >/dev/null 2>&1 || true
+      "$AWG_INIT" start >/dev/null 2>&1 || true
+      sleep 2
+      ;;
+    hy2|airport)
+      "$AWG_INIT" disable >/dev/null 2>&1 || true
+      "$OC_INIT" enable >/dev/null 2>&1 || true
+      "$OC_INIT" start >/dev/null 2>&1 || true
+      local i=0
+      while [ "$i" -lt 25 ]; do
+        clash_api_get "/configs" | grep -q '"mode"' && break
+        sleep 1
+        i=$((i + 1))
+      done
+      if [ -n "$prev_main" ]; then
+        clash_api_put "/proxies/Main-Select" "{\"name\":$(json_str "$prev_main")}" >/dev/null 2>&1 || true
+      fi
+      ;;
+    direct)
+      touch /tmp/oc-direct.active
+      ;;
+  esac
+  [ -x "$LG_BIN" ] && "$LG_BIN" check >/dev/null 2>&1 || true
+  log "rollback finished -> actual=$(detect_mode)"
+  return 0
+}
+
+run_switch_worker() {
+  local tid="$1" target="$2" run_mode="$3" node="$4"
+  local from_mode
+  from_mode=$(detect_mode)
+  LAST_ERR=""
+
+  exec 9>"$LOCK_FILE"
+  if ! flock -n 9; then
+    write_task "$tid" "$from_mode" "$target" "failed" "preflight" 0 "已有模式切换正在进行中" "concurrent switch in progress" false
+    exit 1
+  fi
+
+  log "switch start tid=$tid $from_mode -> $target (run_mode=$run_mode node=$node)"
+  write_task "$tid" "$from_mode" "$target" "running" "preflight" 10 "预检目标模式与依赖…" "" false
+
+  if [ "$SIMULATE_FAIL_STAGE" = "preflight" ]; then
+    write_task "$tid" "$from_mode" "$target" "failed" "preflight" 10 "预检失败" "模拟预检失败" false
+    exit 1
+  fi
+
+  write_task "$tid" "$from_mode" "$target" "running" "backup" 25 "正在备份当前路由与服务配置…" "" false
+  backup_state
+
+  write_task "$tid" "$from_mode" "$target" "running" "applying" 50 "正在切换到 ${target} 模式…" "" false
+  local ok=0
+  case "$target" in
+    awg) apply_awg && ok=1 || ok=0 ;;
+    hy2|airport) apply_openclash_mode "$target" "$run_mode" "$node" && ok=1 || ok=0 ;;
+    direct) apply_direct && ok=1 || ok=0 ;;
+    *) LAST_ERR="未知模式: $target"; ok=0 ;;
+  esac
+
+  if [ "$ok" = "1" ]; then
+    write_task "$tid" "$from_mode" "$target" "running" "verifying" 75 "正在回读接口、握手、路由与出口连通性…" "" false
+    case "$target" in
+      awg) verify_awg || ok=0 ;;
+      hy2|airport) verify_openclash_mode "$target" "$run_mode" "$node" || ok=0 ;;
+      direct) verify_direct || ok=0 ;;
+    esac
+  fi
+
+  if [ "$ok" = "1" ]; then
+    # Ensure LeakGuard daemon is alive in read-only health mode and refresh status immediately
+    if [ -x "$LG_INIT" ]; then
+      "$LG_INIT" enable >/dev/null 2>&1 || true
+      "$LG_INIT" start >/dev/null 2>&1 || true
+    fi
+    [ -x "$LG_BIN" ] && "$LG_BIN" check >/dev/null 2>&1 || true
+    log "switch succeeded tid=$tid -> $(detect_mode)"
+    write_task "$tid" "$from_mode" "$target" "succeeded" "done" 100 "已切换到 ${target} 模式并完成真实回读校验" "" false
+    exit 0
+  fi
+
+  log "switch failed tid=$tid err=$LAST_ERR -> rolling back"
+  write_task "$tid" "$from_mode" "$target" "rolling_back" "rollback" 85 "校验失败，正在自动回滚到 ${from_mode}…" "$LAST_ERR" false
+  local saved_err="$LAST_ERR"
+  if do_rollback_internal; then
+    write_task "$tid" "$from_mode" "$target" "rolled_back" "rolled_back" 100 "切换失败并已自动回滚到 ${from_mode}" "$saved_err" true
+  else
+    write_task "$tid" "$from_mode" "$target" "failed" "rollback_failed" 100 "切换及回滚均出现异常：$LAST_ERR" "$saved_err" false
+  fi
+  exit 1
+}
+
+cmd_status() {
+  local mode awg_up oc_up lg_up tun_up hs_age endpoint awg_name main_sel vps_sel airport_sel en_mode dns_servers dns_hijack
+  mode=$(detect_mode)
+  awg_up=false; awg_is_active && awg_up=true
+  oc_up=false; openclash_is_running && oc_up=true
+  lg_up=false
+  if [ -f /tmp/leakguard/pid ] && kill -0 "$(cat /tmp/leakguard/pid 2>/dev/null)" 2>/dev/null; then
+    lg_up=true
+  elif command -v pgrep >/dev/null 2>&1 && pgrep -f '/usr/sbin/leakguard run' >/dev/null 2>&1; then
+    lg_up=true
+  fi
+  tun_up=false; ip link show utun >/dev/null 2>&1 && tun_up=true
+
+  hs_age=-1
+  endpoint=""
+  if [ "$awg_up" = "true" ]; then
+    local latest
+    latest=$(awg show "$AWG_IF" latest-handshakes 2>/dev/null | awk 'NF>=2 {print $2; exit}')
+    case "$latest" in ''|0|*[!0-9]*) hs_age=-1 ;; *) hs_age=$(( $(now_ts) - latest )) ;; esac
+    endpoint=$(awg show "$AWG_IF" endpoints 2>/dev/null | awk 'NF>=2 {print $2; exit}')
+  fi
+  awg_name=$(awg_profile_name)
+
+  main_sel=""; vps_sel=""; airport_sel=""
+  if [ "$oc_up" = "true" ]; then
+    main_sel=$(clash_group_now "Main-Select")
+    vps_sel=$(clash_group_now "VPS-Select")
+    airport_sel=$(clash_group_now "Airport-Select")
+  fi
+  en_mode=$(uci_get openclash.config.en_mode)
+  dns_servers=$(uci_get dhcp.@dnsmasq[0].server)
+  dns_hijack=false
+  nft list table inet fw4 2>/dev/null | grep -q 'OCLink-LAN-DNS-Redirect\|dport 53.*redirect' && dns_hijack=true
+
+  local has_backup=false
+  [ -f "$BACKUP_DIR/mode" ] && has_backup=true
+
+  local lg_json="{}"
+  [ -f /tmp/leakguard/status.json ] && lg_json=$(cat /tmp/leakguard/status.json 2>/dev/null || echo "{}")
+  case "$lg_json" in \{*\}) ;; *) lg_json="{}" ;; esac
+
+  printf '{"ok":true,"mode":%s,"awg_up":%s,"awg_profile":%s,"awg_endpoint":%s,"awg_handshake_age":%s,"openclash_up":%s,"leakguard_up":%s,"tun_up":%s,"en_mode":%s,"main_select":%s,"vps_select":%s,"airport_select":%s,"dns_servers":%s,"dns_hijack_active":%s,"china_ip_route":%s,"can_rollback":%s,"leakguard":%s}\n' \
+    "$(json_str "$mode")" "$awg_up" "$(json_str "$awg_name")" "$(json_str "$endpoint")" "$(json_int "$hs_age" -1)" \
+    "$oc_up" "$lg_up" "$tun_up" "$(json_str "$en_mode")" \
+    "$(json_str "$main_sel")" "$(json_str "$vps_sel")" "$(json_str "$airport_sel")" \
+    "$(json_str "$dns_servers")" "$dns_hijack" "$(json_str "$(uci_get openclash.config.china_ip_route)")" \
+    "$has_backup" "$lg_json"
+}
+
+case "${1:-status}" in
+  status)
+    cmd_status
+    ;;
+  task)
+    if [ -f "$TASK_FILE" ]; then
+      cat "$TASK_FILE"
+    else
+      printf '{"ok":true,"state":"idle","mode":%s}\n' "$(json_str "$(detect_mode)")"
+    fi
+    ;;
+  switch)
+    target=${2:-}
+    run_mode=${3:-enhanced}
+    node=${4:-}
+    sync_mode=${5:-async}
+    case "$target" in
+      awg|hy2|airport|direct) ;;
+      *) json_err "不支持的目标模式: $target" "BAD_MODE" "preflight" false false; exit 1 ;;
+    esac
+    # Quick lock check before spawning
+    if ! flock -n "$LOCK_FILE" true 2>/dev/null; then
+      json_err "已有模式切换正在进行中，请稍候" "SWITCH_IN_PROGRESS" "preflight" true false
+      exit 1
+    fi
+    tid="mode-$(now_ts)-$$"
+    from=$(detect_mode)
+    write_task "$tid" "$from" "$target" "running" "queued" 5 "已受理切换任务：${from} -> ${target}" "" false
+    if [ "$sync_mode" = "sync" ]; then
+      run_switch_worker "$tid" "$target" "$run_mode" "$node"
+    else
+      run_detached /dev/null "$0" _worker "$tid" "$target" "$run_mode" "$node"
+      printf '{"ok":true,"task_id":%s,"from":%s,"to":%s,"state":"running","stage":"queued"}\n' \
+        "$(json_str "$tid")" "$(json_str "$from")" "$(json_str "$target")"
+    fi
+    ;;
+  _worker)
+    run_switch_worker "$2" "$3" "${4:-enhanced}" "${5:-}"
+    ;;
+  rollback)
+    if ! flock -n "$LOCK_FILE" true 2>/dev/null; then
+      json_err "切换正在进行中，请稍后再回滚" "SWITCH_IN_PROGRESS" "rollback" true false
+      exit 1
+    fi
+    if do_rollback_internal; then
+      printf '{"ok":true,"rolled_back":true,"mode":%s}\n' "$(json_str "$(detect_mode)")"
+    else
+      json_err "${LAST_ERR:-回滚失败}" "ROLLBACK_FAILED" "rollback" true false
+      exit 1
+    fi
+    ;;
+  dns_hijack_on)
+    ensure_dns_hijack 1
+    uci commit firewall
+    "$FW_INIT" reload >/dev/null 2>&1 || true
+    printf '{"ok":true,"dns_hijack":true}\n'
+    ;;
+  *)
+    json_err "unknown command: ${1:-}" "BAD_CMD"
+    exit 1
+    ;;
+esac

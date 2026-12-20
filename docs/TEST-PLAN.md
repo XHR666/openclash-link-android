@@ -71,7 +71,7 @@ nftables.
 
 Passed:
 - Installed signed 1.2.7; launch screen and status-bar/cutout padding visible.
-- Added OpenWrt router with controller + LeakGuard token; validation succeeded and
+- Added test OpenWrt router with controller + LeakGuard token; validation succeeded and
   the device card appeared.
 - Status values are visible (Fake-IP / 关闭), not empty; status refresh no
   longer posts a setting write.
@@ -137,3 +137,50 @@ Not verified:
 - ipleak requests from inside the Android app over a real phone network; unit
   tests cover parsing/URL/session logic and the HTTP error/success reader
   against a local loopback server.
+
+## 2026-12-19 — v3.0.0-alpha1 (Compose Dual-Style UI + Router Companion v2)
+
+### Automated Unit & Mutation Verification (Executed)
+
+Commands:
+
+```sh
+sh router/test_leakguard.sh
+sh router/test_router_suite.sh
+# Ensure ANDROID_HOME and JDK 17 are on PATH
+./gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon --max-workers=2
+python3 scripts/test_android_mutations.py
+```
+
+Results:
+
+- Router LeakGuard v2 offline suite (`router/test_leakguard.sh`): **16/16 PASS**
+  (read-only default `AUTO_BLOCK=0`, explicit manual block + allow, opt-in `AUTO_BLOCK=1`,
+  AWG healthy & stale handshake alerting without blocking, dry-run safety).
+- Router Control/Mode/Security suite (`router/test_router_suite.sh`): **9/9 PASS** +
+  **4/4 isolated R1/R2 mutation checks** (`M1_BYPASS_TOKEN`, `M2_SKIP_BLOCK_CONFIRM`,
+  `M3_SKIP_AUTO_ROLLBACK`, `M4_LEAK_AIRPORT_URL` — all `MUTANT-RED-OK`, `expected == actual`).
+- Android unit tests (`:app:testDebugUnitTest`): **40/40 PASS** (`0 failures`, `0 errors`),
+  covering `ActionFeedbackTest` (9), `IpLeakClientTest` (13), `NodeFilterTest` (3),
+  `NodeSwitchVerifierTest` (4), `RouterApiV2Test` (6), `VpsYamlTest` (5).
+- Android Debug APK: `app/build/outputs/apk/debug/app-debug.apk` built cleanly
+  (`applicationId=io.github.xhr666.openclashlink`, `versionCode=32`, `versionName=3.0.0-alpha1`,
+  `targetSdk=35`, launchable activity `MainActivity`).
+- Live router contract audit: all 49 Android client actions matched `oc-control.cgi` (0 missing),
+  and all 18 live read-only JSON endpoints verified field-for-field against `RouterApiParsers.kt`.
+
+### Live Router Verification (Executed on ImmortalWrt 25.12.0 LAN)
+
+- Dedicated LAN-only `:8081` API deployed and verified via `Authorization: Bearer`; `:80` LuCI
+  remained HTTP 200; no `inet leakguard` nft table present under read-only default.
+- Mode switch roundtrip verified: `awg -> hy2 -> airport -> hy2(tun/gvisor) -> awg`, plus
+  fault-injection rollback (`verify_openclash` failure -> `state=rolled_back`, restored `awg`).
+- CRUD verified for `vps_validate`, `awg_profile_save/list/delete`, `airport_save/list/update/delete`,
+  and `lg_config_set/get`.
+
+### Remaining Unverified Items (Honest Boundary)
+
+- Physical Android phone/tablet ADB install and touch/visual UI verification (no ADB device
+  attached during this session).
+- Release APK signing & GitHub publication (withheld pending explicit user approval).
+- Full router cold-reboot persistence test of `awg-router`, `uhttpd.oclink`, and `leakguard`.

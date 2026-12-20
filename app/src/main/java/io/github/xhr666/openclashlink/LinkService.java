@@ -5,7 +5,15 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.Intent;
+import android.content.pm.ServiceInfo;
 import android.graphics.PixelFormat;
+import android.graphics.drawable.Icon;
+import android.os.Build;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.view.View;
@@ -14,13 +22,6 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
-import android.content.Intent;
-import android.graphics.drawable.Icon;
-import android.os.Build;
-import android.os.IBinder;
-import android.os.SystemClock;
-import android.os.Handler;
-import android.os.Looper;
 
 import org.json.JSONObject;
 
@@ -28,7 +29,9 @@ import java.util.Locale;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
+import io.github.xhr666.openclashlink.ui.theme.AppPrefs;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.WebSocket;
@@ -38,22 +41,27 @@ public class LinkService extends Service {
     public static final String ACTION_CHECK = "io.github.xhr666.openclashlink.CHECK";
     public static final String ACTION_PREVIEW = "io.github.xhr666.openclashlink.PREVIEW";
     public static final String ACTION_ALERT = "io.github.xhr666.openclashlink.LEAK_ALERT";
-    private static final String CHANNEL_ID = "openclash_link_status_v2";
-    private static final int NOTIFICATION_ID = 1001;
-    private static final int LEGACY_ALERT_ID = 1002;
-    private ScheduledExecutorService scheduler;
 
+    private static final String CHANNEL_STATUS_ID = "openclash_link_status_v3";
+    private static final String CHANNEL_ALERT_ID = "openclash_link_alert_v3";
+    private static final int NOTIFICATION_ID = 1001;
+    private static final int ALERT_NOTIFICATION_ID = 1002;
+
+    private ScheduledExecutorService scheduler;
     private double lastDown = -1;
     private double lastUp = -1;
     private long lastTime = 0;
     private String lastAlertState = "";
+    private String lastProfileId = "";
 
     private final OkHttpClient wsClient = new OkHttpClient.Builder()
-            .connectTimeout(5, TimeUnit.SECONDS)
+            .connectTimeout(4, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.MILLISECONDS)
             .build();
+    private final Object socketLock = new Object();
     private WebSocket trafficSocket;
     private String trafficKey = "";
+
     private WindowManager overlayWindow;
     private View overlayView;
     private volatile boolean overlayPreview = false;
@@ -63,13 +71,12 @@ public class LinkService extends Service {
     private volatile long wsAt = 0;
     private volatile boolean checkingUi = false;
 
-    private String lastTitle = "OpenClash Link";
-    private String lastIpLine = "IP  —";
-    private String lastDnsLine = "DNS  —";
-    private String lastSpeedLine = "下行 --   上行 --";
-    private boolean lastActions = false;
-    private final java.util.concurrent.atomic.AtomicBoolean checking =
-            new java.util.concurrent.atomic.AtomicBoolean(false);
+    private volatile String lastTitle = "OpenClash Link";
+    private volatile String lastIpLine = "IP  —";
+    private volatile String lastDnsLine = "DNS  —";
+    private volatile String lastSpeedLine = "下行 --   上行 --";
+    private volatile boolean lastActions = false;
+    private final AtomicBoolean checking = new AtomicBoolean(false);
     private String lastGoodIp = "";
     private String lastGoodLoc = "";
     private String lastGoodDns = "";
@@ -77,12 +84,37 @@ public class LinkService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
-        createChannel();
-        NotificationManager manager = getSystemService(NotificationManager.class);
-        if (manager != null) manager.cancel(LEGACY_ALERT_ID);
-        startForegroundCompat(buildNotification("OpenClash Link", "正在获取状态…", "正在获取状态…\nIP  —\nDNS  —", false, false));
+        createChannels();
+        startForegroundCompat(buildNotification(
+                "OpenClash Link · 监控中",
+                "正在获取路由器状态…",
+                "正在获取路由器状态…\nIP  —\nDNS  —",
+                false,
+                false
+        ));
         scheduler = Executors.newSingleThreadScheduledExecutor();
-        scheduler.scheduleWithFixedDelay(this::safeTick, 0, 2, TimeUnit.SECONDS);
+        scheduler.scheduleWithFixedDelay(this::safeTick, 0, 3, TimeUnit.SECONDS);
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        // Always satisfy startForeground contract on repeated startForegroundService calls (Android 12-16)
+        startForegroundCompat(buildNotification(
+                lastTitle,
+                lastSpeedLine,
+                lastSpeedLine + "\n" + lastIpLine + "\n" + lastDnsLine,
+                lastActions,
+                false
+        ));
+        if (intent != null && ACTION_CHECK.equals(intent.getAction())) {
+            requestCheck();
+        } else if (intent != null && ACTION_PREVIEW.equals(intent.getAction())) {
+            showAlertOverlay("测试悬浮提醒", "这是在其他应用上方显示的提醒预览。", true);
+            if (!AppPrefs.INSTANCE.isNotifyEnabled(this)) {
+                return START_NOT_STICKY;
+            }
+        }
+        return AppPrefs.INSTANCE.isNotifyEnabled(this) ? START_STICKY : START_NOT_STICKY;
     }
 
     private void safeTick() {
@@ -91,8 +123,6 @@ public class LinkService extends Service {
         } catch (Throwable t) {
             android.util.Log.e("OpenClashLink", "tick failed", t);
             AppLog.log("service", "tick failed: " + t);
-        } finally {
-            checking.set(false);
         }
     }
 
@@ -107,21 +137,19 @@ public class LinkService extends Service {
 
     private void tickLocked() {
         Profile profile = ProfileStore.getActive(this);
-        String title = "OpenClash Link  未添加设备";
-        String text = "打开 App 添加路由器";
-        boolean hasAction = false;
-        boolean alert = false;
-
         if (profile == null) {
             closeTraffic();
-            notifyOne(title, "下行 --   上行 --",
-                    "下行 --   上行 --\nIP  —\nDNS  —", false, false);
+            resetProfileCache("");
+            publishStatus("OpenClash Link · 未添加设备", "下行 --   上行 --",
+                    "打开 App 添加路由器", "IP  —", "DNS  —", false, false);
             return;
         }
+        if (!profile.id.equals(lastProfileId)) {
+            resetProfileCache(profile.id);
+        }
 
-        ensureTraffic(profile);
-        ClashClient clash = new ClashClient(profile.controllerUrl, profile.controllerSecret);
         ControlClient control = new ControlClient(profile.controlUrl, profile.controlToken);
+        ClashClient clash = new ClashClient(profile.controllerUrl, profile.controllerSecret);
 
         JSONObject status = null;
         if (control.isConfigured()) {
@@ -131,115 +159,136 @@ public class LinkService extends Service {
             }
         }
 
+        boolean openclashUp = status != null && status.optBoolean("openclash_up", false);
+        String modeWire = status != null ? status.optString("mode", "") : "";
+        String modeTag = formatModeTag(modeWire);
+
+        // Only connect Clash :9090 WebSocket/connections when OpenClash is actually running
+        // (prevents 16s stalls and WebSocket error storms in pure Kernel AWG or Direct mode!)
         double downRate = -1;
         double upRate = -1;
         long trafficNow = SystemClock.elapsedRealtime();
-        if (wsAt > 0 && trafficNow - wsAt < 5000) {
-            downRate = Math.max(0, wsDown);
-            upRate = Math.max(0, wsUp);
-        } else if (clash.isConfigured()) {
-            try {
-                JSONObject conn = clash.connections();
-                double down = conn.optDouble("downloadTotal", -1);
-                double up = conn.optDouble("uploadTotal", -1);
-                if (lastTime > 0 && down >= 0 && up >= 0) {
-                    double seconds = Math.max(1, (trafficNow - lastTime) / 1000.0);
-                    downRate = Math.max(0, (down - lastDown) / seconds);
-                    upRate = Math.max(0, (up - lastUp) / seconds);
+        if (openclashUp && clash.isConfigured()) {
+            ensureTraffic(profile);
+            if (wsAt > 0 && trafficNow - wsAt < 5000) {
+                downRate = Math.max(0, wsDown);
+                upRate = Math.max(0, wsUp);
+            } else {
+                try {
+                    JSONObject conn = clash.connections();
+                    double down = conn.optDouble("downloadTotal", -1);
+                    double up = conn.optDouble("uploadTotal", -1);
+                    if (lastTime > 0 && down >= 0 && up >= 0) {
+                        double seconds = Math.max(1, (trafficNow - lastTime) / 1000.0);
+                        downRate = Math.max(0, (down - lastDown) / seconds);
+                        upRate = Math.max(0, (up - lastUp) / seconds);
+                    }
+                    lastDown = down;
+                    lastUp = up;
+                    lastTime = trafficNow;
+                } catch (Exception ignored) {
                 }
-                lastDown = down;
-                lastUp = up;
-                lastTime = trafficNow;
-            } catch (Exception ignored) {
             }
+        } else {
+            closeTraffic();
         }
 
+        String title = "OpenClash Link · " + modeTag;
+        String text = "";
+        boolean hasAction = false;
+        boolean alert = false;
         String state = "";
         boolean dryRun = false;
         boolean direct = false;
         String ip = "";
         String loc = "";
         String dns = "";
+
         if (status != null) {
             state = status.optString("leak_state", "OK");
-            direct = "direct".equals(status.optString("proxy_mode", ""))
+            direct = "direct".equals(modeWire) || "direct".equals(status.optString("proxy_mode", ""))
                     || status.optBoolean("direct", false);
             boolean blocked = status.optBoolean("blocked", false);
             dryRun = status.optBoolean("dry_run", false);
-            ip = status.optString("egress_ip", "—");
-            loc = status.optString("egress_loc", "—");
-            dns = status.optString("dns_geo", "—");
-            if (!ip.isEmpty() && !"—".equals(ip)) { lastGoodIp = ip; lastGoodLoc = loc; }
-            if (!dns.isEmpty() && !"—".equals(dns)) lastGoodDns = dns;
+            ip = status.optString("egress_ip", "");
+            loc = status.optString("egress_loc", "");
+            dns = status.optString("dns_geo", "");
+            if (dns.isEmpty() || "—".equals(dns)) {
+                dns = status.optString("dns_ip", "");
+            }
+            if (!ip.isEmpty() && !"—".equals(ip)) {
+                lastGoodIp = ip;
+                lastGoodLoc = loc;
+            }
+            if (!dns.isEmpty() && !"—".equals(dns)) {
+                lastGoodDns = dns;
+            }
             if ((ip.isEmpty() || "—".equals(ip)) && !lastGoodIp.isEmpty()) {
-                ip = lastGoodIp; loc = lastGoodLoc;
+                ip = lastGoodIp;
+                loc = lastGoodLoc;
             }
             if ((dns.isEmpty() || "—".equals(dns)) && !lastGoodDns.isEmpty()) {
                 dns = lastGoodDns;
             }
+
             double routerRx = status.optDouble("rx_bps", -1);
             double routerTx = status.optDouble("tx_bps", -1);
-            // Router counters update only every CHECK_INTERVAL; prefer the
-            // controller's live connection totals and use router values only
-            // as a fallback.
             if (downRate < 0 && routerRx >= 0 && routerTx >= 0) {
                 downRate = routerRx;
                 upRate = routerTx;
             }
-            boolean hasEvidence = !"".equals(ip) && !"—".equals(ip)
-                    && !"".equals(dns) && !"—".equals(dns);
-            if (direct) {
-                title = "OpenClash Link  直连模式";
-                text = "未使用代理，便于配置路由器";
-                hasAction = false;
-            } else if (!hasEvidence && !blocked) {
-                title = "OpenClash Link  状态获取中";
-                text = "LeakGuard 尚未完成首次检测";
-            } else if (blocked || "BLOCKED".equalsIgnoreCase(state)) {
+
+            boolean isAlertState = "LEAK".equalsIgnoreCase(state)
+                    || "MISMATCH".equalsIgnoreCase(state)
+                    || "SUSPECT".equalsIgnoreCase(state)
+                    || "NO_PROXY".equalsIgnoreCase(state)
+                    || "AWG_DOWN".equalsIgnoreCase(state)
+                    || status.optBoolean("mismatch", false);
+            boolean hasEvidence = !ip.isEmpty() && !"—".equals(ip);
+
+            // Evaluate critical states BEFORE !hasEvidence so AWG_DOWN/LEAK/BLOCKED are never hidden!
+            if (blocked || "BLOCKED".equalsIgnoreCase(state)) {
                 boolean recoverable = status.optBoolean("recoverable", false);
-                title = recoverable ? "OpenClash Link  已恢复一致" : "OpenClash Link  已断开";
-                text = recoverable ? "网络仍断开；点继续使用恢复" : "正在重新检测  IP " + ip + "  DNS " + dns;
+                title = recoverable ? "OpenClash Link · 已恢复一致" : "OpenClash Link · 已手动阻断";
+                text = recoverable ? "网络仍阻断，点继续使用恢复" : "局域网已阻断  IP " + ip + "  DNS " + dns;
                 hasAction = true;
                 alert = true;
-            } else if ("LEAK".equalsIgnoreCase(state) || "MISMATCH".equalsIgnoreCase(state)
-                    || "SUSPECT".equalsIgnoreCase(state) || "NO_PROXY".equalsIgnoreCase(state)
-                    || status.optBoolean("mismatch", false)) {
-                title = "OpenClash Link  检测到不一致";
-                text = "IP " + ip + " (" + loc + ")  DNS " + dns + (dryRun ? "  DRY-RUN" : "");
+            } else if (direct) {
+                title = "OpenClash Link · 直连模式";
+                text = "未使用代理";
+                hasAction = false;
+            } else if (isAlertState) {
+                title = "AWG_DOWN".equalsIgnoreCase(state)
+                        ? "OpenClash Link · AWG 隧道中断"
+                        : "OpenClash Link · 检测到异常 (" + state + ")";
+                text = "IP " + (ip.isEmpty() ? "—" : ip + (loc.isEmpty() ? "" : " (" + loc + ")"))
+                        + "  DNS " + (dns.isEmpty() ? "—" : dns)
+                        + (dryRun ? "  DRY-RUN" : "");
                 hasAction = true;
                 alert = true;
+            } else if (!hasEvidence) {
+                title = "OpenClash Link · " + modeTag + " · 检测中";
+                text = "正在等待首次健康巡检结果";
             } else if (!"OK".equalsIgnoreCase(state) && !"ALLOWED".equalsIgnoreCase(state)) {
-                title = "OpenClash Link  " + state;
-                text = "IP " + ip + " (" + loc + ")  DNS " + dns;
+                title = "OpenClash Link · " + modeTag + " · " + state;
+                text = "IP " + ip + (loc.isEmpty() ? "" : " (" + loc + ")") + "  DNS " + dns;
             } else {
-                title = "OpenClash Link  正常";
-                text = "IP " + ip + " (" + loc + ")  DNS " + dns;
+                title = "OpenClash Link · " + modeTag + " · 正常";
+                text = "IP " + ip + (loc.isEmpty() ? "" : " (" + loc + ")") + "  DNS " + dns;
             }
-        } else if (clash.isConfigured()) {
+        } else {
             ip = lastGoodIp;
             loc = lastGoodLoc;
             dns = lastGoodDns;
-            title = (ip.isEmpty() && dns.isEmpty())
-                    ? "OpenClash Link  控制器已连接"
-                    : "OpenClash Link  显示上次结果";
-            text = (ip.isEmpty() && dns.isEmpty())
-                    ? "LeakGuard 控制端不可用"
-                    : "LeakGuard 暂不可用，保留上次 IP/DNS";
+            title = "OpenClash Link · 控制端暂不可达";
+            text = ip.isEmpty() ? "请检查局域网 WiFi 与路由器 :8081" : "保留上次记录，等待重连";
         }
 
-        if (downRate >= 0) {
-            text = "↓ " + formatRate(downRate) + "  ↑ " + formatRate(upRate) + "  " + text;
-        }
-
-        android.util.Log.i("OpenClashLink", "tick state=" + state + " alert=" + alert
-                + " direct=" + direct + " blocked=" + (status != null && status.optBoolean("blocked")));
         boolean newAlert = alert && !state.equals(lastAlertState);
         lastAlertState = alert ? state : "";
         if (newAlert) {
             if (Settings.canDrawOverlays(this)) {
                 showAlertOverlay(title, text);
-            } else {
-                AppLog.log("overlay", "permission denied");
             }
             if (App.isForeground()) {
                 Intent broadcast = new Intent(ACTION_ALERT).setPackage(getPackageName());
@@ -248,8 +297,12 @@ public class LinkService extends Service {
                 sendBroadcast(broadcast);
             }
             AppLog.log("service", "alert " + title);
+            postHighPriorityAlert(title, text);
+        } else if (!alert) {
+            cancelHighPriorityAlert();
+            if (!overlayPreview) hideAlertOverlay();
         }
-        if (!alert && !overlayPreview) hideAlertOverlay();
+
         String speedLine = downRate >= 0
                 ? "下行 " + formatRate(downRate) + "   上行 " + formatRate(upRate)
                 : "下行 --   上行 --";
@@ -259,18 +312,55 @@ public class LinkService extends Service {
         String dnsLine = direct
                 ? "DNS  直连（未代理）"
                 : "DNS  " + (dns.isEmpty() ? "—" : dns);
+        publishStatus(title, speedLine, text, ipLine, dnsLine, hasAction, false);
+    }
+
+    private void resetProfileCache(String newId) {
+        lastProfileId = newId;
+        lastGoodIp = "";
+        lastGoodLoc = "";
+        lastGoodDns = "";
+        lastDown = -1;
+        lastUp = -1;
+        lastTime = 0;
+        lastAlertState = "";
+    }
+
+    private static String formatModeTag(String wire) {
+        if ("awg".equalsIgnoreCase(wire)) return "内核 AWG";
+        if ("hy2".equalsIgnoreCase(wire)) return "纯 Hy2";
+        if ("airport".equalsIgnoreCase(wire)) return "机场";
+        if ("direct".equalsIgnoreCase(wire)) return "直连";
+        return "监控中";
+    }
+
+    private void publishStatus(String title, String speedLine, String summary,
+                               String ipLine, String dnsLine, boolean hasAction, boolean alert) {
         lastTitle = title;
         lastSpeedLine = speedLine;
         lastIpLine = ipLine;
         lastDnsLine = dnsLine;
         lastActions = hasAction;
-        notifyOne(title, speedLine, speedLine + "\n" + ipLine + "\n" + dnsLine, hasAction, newAlert);
+        String big = speedLine + "\n" + ipLine + "\n" + dnsLine;
+        notifyOne(title, speedLine, big, hasAction, alert);
     }
 
     private void notifyOne(String title, String summary, String bigText, boolean actions, boolean alert) {
         Notification notification = buildNotification(title, summary, bigText, actions, alert);
         NotificationManager manager = getSystemService(NotificationManager.class);
         if (manager != null) manager.notify(NOTIFICATION_ID, notification);
+    }
+
+    private void postHighPriorityAlert(String title, String body) {
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        if (manager == null) return;
+        Notification n = buildNotification(title, body, body, true, true);
+        manager.notify(ALERT_NOTIFICATION_ID, n);
+    }
+
+    private void cancelHighPriorityAlert() {
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        if (manager != null) manager.cancel(ALERT_NOTIFICATION_ID);
     }
 
     private int dp(int v) {
@@ -288,7 +378,6 @@ public class LinkService extends Service {
     private void showAlertOverlayOnMain(String title, String text, boolean preview) {
         hideAlertOverlayNow();
         overlayPreview = preview;
-        android.util.Log.i("OpenClashLink", "overlay permission=" + Settings.canDrawOverlays(this));
         if (!Settings.canDrawOverlays(this)) {
             AppLog.log("overlay", "permission false");
             return;
@@ -325,7 +414,7 @@ public class LinkService extends Service {
             Ui.secondary(allow);
             allow.setOnClickListener(v -> overlayAction("allow"));
             Button block = new Button(this);
-            block.setText("立即断网");
+            block.setText("手动断网");
             block.setAllCaps(false);
             Ui.secondary(block);
             block.setTextColor(ThemeManager.isDark(this)
@@ -340,7 +429,13 @@ public class LinkService extends Service {
         close.setTextSize(13);
         close.setTextColor(ThemeManager.muted(this));
         close.setPadding(dp(12), dp(12), dp(12), dp(12));
-        close.setOnClickListener(v -> hideAlertOverlay());
+        close.setOnClickListener(v -> {
+            boolean wasPreview = overlayPreview;
+            hideAlertOverlay();
+            if (wasPreview && !AppPrefs.INSTANCE.isNotifyEnabled(this)) {
+                stopSelf();
+            }
+        });
         actions.addView(close);
         panel.addView(actions);
 
@@ -357,10 +452,8 @@ public class LinkService extends Service {
         try {
             overlayWindow.addView(panel, lp);
             overlayView = panel;
-            android.util.Log.i("OpenClashLink", "overlay shown " + title);
             AppLog.log("overlay", "shown " + title);
         } catch (Exception e) {
-            android.util.Log.e("OpenClashLink", "overlay add failed", e);
             AppLog.log("overlay", "addView failed: " + e);
             overlayWindow = null;
             overlayView = null;
@@ -371,24 +464,24 @@ public class LinkService extends Service {
         Profile p = ProfileStore.getActive(this);
         hideAlertOverlay();
         if (p == null) {
-            mainHandler.post(() -> Toast.makeText(this, "操作未发送：未找到设备配置",
-                    Toast.LENGTH_LONG).show());
+            mainHandler.post(() -> Toast.makeText(this, "操作未发送：未找到设备配置", Toast.LENGTH_LONG).show());
             return;
         }
-        final String label = "allow".equals(action) ? "允许继续使用" : "立即断网";
-        mainHandler.post(() -> Toast.makeText(this, "正在发送：" + label + "…",
-                Toast.LENGTH_SHORT).show());
+        if ("block".equals(action)) {
+            Intent confirm = new Intent(this, MainActivity.class);
+            confirm.setAction(MainActivity.ACTION_CONFIRM_BLOCK);
+            confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            startActivity(confirm);
+            return;
+        }
+        mainHandler.post(() -> Toast.makeText(this, "正在发送：继续使用…", Toast.LENGTH_SHORT).show());
         new Thread(() -> {
             try {
-                new ControlClient(p.controlUrl, p.controlToken).action(action);
-                AppLog.log("overlay", "action " + action + " sent");
-                mainHandler.post(() -> Toast.makeText(this, label + " 已发送",
-                        Toast.LENGTH_SHORT).show());
+                new ControlClient(p.controlUrl, p.controlToken).action("allow");
+                mainHandler.post(() -> Toast.makeText(this, "已放行恢复", Toast.LENGTH_SHORT).show());
             } catch (Exception e) {
                 String reason = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
-                AppLog.log("overlay", "action " + action + " failed: " + reason);
-                mainHandler.post(() -> Toast.makeText(this, label + " 失败：" + reason,
-                        Toast.LENGTH_LONG).show());
+                mainHandler.post(() -> Toast.makeText(this, "放行失败：" + reason, Toast.LENGTH_LONG).show());
             }
         }).start();
     }
@@ -407,49 +500,58 @@ public class LinkService extends Service {
         overlayWindow = null;
         overlayView = null;
         overlayPreview = false;
-        AppLog.log("overlay", "hidden");
     }
 
     private void ensureTraffic(Profile profile) {
-        String key = profile.id + "|" + profile.controllerUrl + "|" + profile.controllerSecret;
-        if (key.equals(trafficKey) && trafficSocket != null) return;
-        closeTraffic();
-        String base = profile.controllerUrl == null ? "" : profile.controllerUrl.trim();
-        while (base.endsWith("/")) base = base.substring(0, base.length() - 1);
-        String ws;
-        if (base.startsWith("https://")) ws = "wss://" + base.substring("https://".length());
-        else if (base.startsWith("http://")) ws = "ws://" + base.substring("http://".length());
-        else return;
-        trafficKey = key;
-        Request request = new Request.Builder()
-                .url(ws + "/traffic")
-                .header("Authorization", "Bearer " + profile.controllerSecret)
-                .build();
-        trafficSocket = wsClient.newWebSocket(request, new WebSocketListener() {
-            @Override
-            public void onMessage(WebSocket webSocket, String text) {
-                try {
-                    JSONObject o = new JSONObject(text);
-                    wsDown = o.optDouble("down", 0);
-                    wsUp = o.optDouble("up", 0);
-                    wsAt = SystemClock.elapsedRealtime();
-                    publishLiveSpeed();
-                } catch (Exception ignored) {
+        synchronized (socketLock) {
+            String key = profile.id + "|" + profile.controllerUrl + "|" + profile.controllerSecret;
+            if (key.equals(trafficKey) && trafficSocket != null) return;
+            closeTrafficLocked();
+            String base = profile.controllerUrl == null ? "" : profile.controllerUrl.trim();
+            while (base.endsWith("/")) base = base.substring(0, base.length() - 1);
+            String ws;
+            if (base.startsWith("https://")) ws = "wss://" + base.substring("https://".length());
+            else if (base.startsWith("http://")) ws = "ws://" + base.substring("http://".length());
+            else return;
+            trafficKey = key;
+            Request request = new Request.Builder()
+                    .url(ws + "/traffic")
+                    .header("Authorization", "Bearer " + profile.controllerSecret)
+                    .build();
+            trafficSocket = wsClient.newWebSocket(request, new WebSocketListener() {
+                @Override
+                public void onMessage(WebSocket webSocket, String text) {
+                    try {
+                        JSONObject o = new JSONObject(text);
+                        wsDown = o.optDouble("down", 0);
+                        wsUp = o.optDouble("up", 0);
+                        wsAt = SystemClock.elapsedRealtime();
+                        publishLiveSpeed();
+                    } catch (Exception ignored) {
+                    }
                 }
-            }
 
-            @Override
-            public void onClosed(WebSocket webSocket, int code, String reason) {
-                trafficSocket = null;
-                trafficKey = "";
-            }
+                @Override
+                public void onClosed(WebSocket webSocket, int code, String reason) {
+                    synchronized (socketLock) {
+                        if (trafficSocket == webSocket) {
+                            trafficSocket = null;
+                            trafficKey = "";
+                        }
+                    }
+                }
 
-            @Override
-            public void onFailure(WebSocket webSocket, Throwable t, okhttp3.Response response) {
-                trafficSocket = null;
-                trafficKey = "";
-            }
-        });
+                @Override
+                public void onFailure(WebSocket webSocket, Throwable t, okhttp3.Response response) {
+                    synchronized (socketLock) {
+                        if (trafficSocket == webSocket) {
+                            trafficSocket = null;
+                            trafficKey = "";
+                        }
+                    }
+                }
+            });
+        }
     }
 
     private void publishLiveSpeed() {
@@ -462,6 +564,12 @@ public class LinkService extends Service {
     }
 
     private void closeTraffic() {
+        synchronized (socketLock) {
+            closeTrafficLocked();
+        }
+    }
+
+    private void closeTrafficLocked() {
         if (trafficSocket != null) {
             trafficSocket.close(1000, "service stop");
             trafficSocket = null;
@@ -477,33 +585,36 @@ public class LinkService extends Service {
 
     private Notification buildNotification(String title, String summary, String bigText,
                                            boolean actions, boolean alert) {
-        Intent open = new Intent(this, ControlActivity.class);
+        Intent open = new Intent(this, MainActivity.class);
         open.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        Notification.Builder builder = new Notification.Builder(this, CHANNEL_ID)
+        String channelId = alert ? CHANNEL_ALERT_ID : CHANNEL_STATUS_ID;
+        Notification.Builder builder = new Notification.Builder(this, channelId)
                 .setContentTitle(title)
                 .setContentText(summary)
                 .setStyle(new Notification.BigTextStyle().bigText(bigText))
                 .setSmallIcon(R.drawable.ic_stat_link)
                 .setContentIntent(PendingIntent.getActivity(this, 0, open,
                         PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE))
-                .setOngoing(true)
-                .setOnlyAlertOnce(true);
-        if (alert) {
-            builder.setPriority(Notification.PRIORITY_HIGH)
-                    .setCategory(Notification.CATEGORY_ERROR)
-                    .setVibrate(new long[]{0, 250, 150, 250})
-                    .setSound(android.media.RingtoneManager.getDefaultUri(
-                            android.media.RingtoneManager.TYPE_NOTIFICATION));
-        } else if (!alert) {
-            builder.setSound(null).setVibrate(null);
-        }
+                .setOngoing(!alert)
+                .setAutoCancel(alert)
+                .setOnlyAlertOnce(!alert);
+
         if (actions) {
-            builder.addAction(new Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_stat_link), "继续使用",
+            builder.addAction(new Notification.Action.Builder(
+                    Icon.createWithResource(this, R.drawable.ic_stat_link), "继续使用",
                     actionPendingIntent("ALLOW", 1)).build());
-            builder.addAction(new Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_stat_link), "立即断网",
-                    actionPendingIntent("BLOCK", 2)).build());
+            // Android 12-16 compliant: direct Activity PendingIntent (no blocked BroadcastReceiver trampoline!)
+            Intent confirmBlock = new Intent(this, MainActivity.class);
+            confirmBlock.setAction(MainActivity.ACTION_CONFIRM_BLOCK);
+            confirmBlock.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            PendingIntent blockPi = PendingIntent.getActivity(this, 2, confirmBlock,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            builder.addAction(new Notification.Action.Builder(
+                    Icon.createWithResource(this, R.drawable.ic_stat_link), "手动断网",
+                    blockPi).build());
         } else {
-            builder.addAction(new Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_stat_link),
+            builder.addAction(new Notification.Action.Builder(
+                    Icon.createWithResource(this, R.drawable.ic_stat_link),
                     checkingUi ? "检测中" : "重新检测",
                     actionPendingIntent("CHECK", 3)).build());
         }
@@ -519,35 +630,31 @@ public class LinkService extends Service {
 
     private void startForegroundCompat(Notification notification) {
         if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(NOTIFICATION_ID, notification,
-                    android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
         } else if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(NOTIFICATION_ID, notification,
-                    android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
         } else {
             startForeground(NOTIFICATION_ID, notification);
         }
     }
 
-    private void createChannel() {
+    private void createChannels() {
         NotificationManager manager = getSystemService(NotificationManager.class);
         if (manager == null) return;
-        NotificationChannel channel = new NotificationChannel(
-                CHANNEL_ID,
-                getString(R.string.notification_channel_name),
-                NotificationManager.IMPORTANCE_HIGH);
-        channel.setDescription(getString(R.string.notification_channel_desc));
-        manager.createNotificationChannel(channel);
-    }
+        NotificationChannel statusCh = new NotificationChannel(
+                CHANNEL_STATUS_ID,
+                "状态栏常驻监控",
+                NotificationManager.IMPORTANCE_LOW);
+        statusCh.setDescription("持续显示路由器当前模式、速率、出口 IP 与 DNS 健康状态（静音常驻）");
+        statusCh.setShowBadge(false);
+        manager.createNotificationChannel(statusCh);
 
-    @Override
-    public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent != null && ACTION_CHECK.equals(intent.getAction())) {
-            requestCheck();
-        } else if (intent != null && ACTION_PREVIEW.equals(intent.getAction())) {
-            showAlertOverlay("测试悬浮提醒", "这是在其他应用上方显示的提醒预览。", true);
-        }
-        return START_STICKY;
+        NotificationChannel alertCh = new NotificationChannel(
+                CHANNEL_ALERT_ID,
+                "泄漏与断线告警",
+                NotificationManager.IMPORTANCE_HIGH);
+        alertCh.setDescription("当检测到出口/DNS 异常或隧道中断时发出高优先级提醒");
+        manager.createNotificationChannel(alertCh);
     }
 
     private void requestCheck() {
@@ -571,7 +678,6 @@ public class LinkService extends Service {
     }
 
     private void notifySnapshot() {
-        String label = checkingUi ? "检测中" : "重新检测";
         notifyOne(lastTitle, lastSpeedLine,
                 lastSpeedLine + "\n" + lastIpLine + "\n" + lastDnsLine,
                 lastActions, false);
@@ -581,6 +687,11 @@ public class LinkService extends Service {
     public void onDestroy() {
         if (scheduler != null) scheduler.shutdownNow();
         closeTraffic();
+        try {
+            wsClient.dispatcher().executorService().shutdown();
+            wsClient.connectionPool().evictAll();
+        } catch (Exception ignored) {
+        }
         hideAlertOverlay();
         super.onDestroy();
     }

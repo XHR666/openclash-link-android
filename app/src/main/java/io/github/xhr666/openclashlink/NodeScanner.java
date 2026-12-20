@@ -68,6 +68,7 @@ public class NodeScanner {
             if (list.size() > 300) list = list.subList(0, 300);
             final Map<String, Integer> results = new ConcurrentHashMap<>();
             final AtomicInteger remaining = new AtomicInteger(list.size());
+            final java.util.concurrent.atomic.AtomicBoolean completed = new java.util.concurrent.atomic.AtomicBoolean(false);
             final List<String> finalList = list;
             if (finalList.isEmpty()) {
                 callback.onFinished(results);
@@ -81,13 +82,18 @@ public class NodeScanner {
                     } catch (Exception ignored) {
                     }
                     results.put(name, delay);
-                    if (remaining.decrementAndGet() == 0) {
+                    if (remaining.decrementAndGet() == 0 && completed.compareAndSet(false, true)) {
                         callback.onFinished(results);
                     }
                 });
             }
             pool.shutdown();
-            pool.awaitTermination(90, TimeUnit.SECONDS);
+            if (!pool.awaitTermination(90, TimeUnit.SECONDS)) {
+                pool.shutdownNow();
+                if (completed.compareAndSet(false, true)) {
+                    callback.onFinished(results);
+                }
+            }
         } catch (Exception e) {
             callback.onError(e);
             pool.shutdownNow();

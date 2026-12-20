@@ -200,7 +200,7 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="4dp"
-                            android:text="OpenClash 已停止；直连不经过代理。whoer/百度是否可达取决于 upstream WAN 网络，可点下方“直连网络诊断”查看实际结果。"
+                            android:text="OpenClash 已停止；直连不经过代理。whoer/百度是否可达取决于当前 WAN 网络，可点下方“直连网络诊断”查看实际结果。"
                             android:textColor="#93A1B3"
                             android:textSize="12sp" />
 

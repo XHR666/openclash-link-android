@@ -4,6 +4,6 @@
   Existing router configuration cards are shown by default; the form is hidden
   until `+` is tapped.
 - Per-card Update/Switch actions remain.
-- Direct DNS uses upstream WAN resolvers; whoer verified in a browser on the tablet.
+- Direct DNS uses upstream WAN resolvers; whoer verified in a browser on a Android test device.
 - Light theme dynamic status/group text and direct diagnostic button fixed.
 - Control overview supports pull-to-refresh.

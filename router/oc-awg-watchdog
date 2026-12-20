@@ -1,0 +1,291 @@
+#!/bin/sh
+# OpenClash Link — 2-Stage Kernel AmneziaWG Self-Healing & Evidence Watchdog
+#
+# Guardrails:
+#   - Active ONLY when Kernel AWG interface is up, OpenClash is NOT running, and no mode switch is locked.
+#   - Never restarts AWG during a genuine upstream WAN outage (verifies default gateway / public IP reachability first).
+#   - Requires FAIL_THRESHOLD consecutive failures (default 3 checks) before intervening.
+#   - Captures pre-recovery conntrack + transfer packet delta evidence to distinguish NAT/path drop vs kernel TX stall.
+#   - Stage 1: rebinds local UDP source port via `awg set <if> listen-port 0` (zero interface/route teardown).
+#   - Stage 2: falls back to `/etc/init.d/awg-router restart` only if Stage 1 fails to restore a fresh handshake.
+#   - Enforces cooldown and backoff to prevent restart loops.
+
+set -u
+umask 077
+
+CONF=${AWG_WATCHDOG_CONF:-/etc/awg/watchdog.conf}
+[ -f "$CONF" ] && . "$CONF"
+
+AWG_IF=${AWG_IF:-awgtest}
+AWG_META=${AWG_META:-/etc/awg/active.meta}
+AWG_INIT=${AWG_INIT:-/etc/init.d/awg-router}
+MODE_LOCK=${OC_MODE_LOCK:-/tmp/oc-mode.lock}
+STATE_DIR=${AWG_WATCHDOG_STATE_DIR:-/tmp/awg-watchdog}
+LOG_FILE="$STATE_DIR/watchdog.log"
+STATUS_FILE="$STATE_DIR/status.json"
+FAIL_FILE="$STATE_DIR/fail_count"
+LAST_REC_FILE="$STATE_DIR/last_recover"
+CONSEC_REC_FILE="$STATE_DIR/consec_recover"
+CONNTRACK_FILE=${AWG_CONNTRACK_FILE:-/proc/net/nf_conntrack}
+
+STALE_SEC=${STALE_SEC:-210}
+FAIL_THRESHOLD=${FAIL_THRESHOLD:-3}
+COOLDOWN_SEC=${COOLDOWN_SEC:-300}
+BACKOFF_SEC=${BACKOFF_SEC:-1800}
+MAX_FAST_RECOVERIES=${MAX_FAST_RECOVERIES:-6}
+RECOVER_WAIT_SEC=${RECOVER_WAIT_SEC:-12}
+EVIDENCE_SAMPLE_SEC=${EVIDENCE_SAMPLE_SEC:-5}
+WAN_FALLBACK_IP=${WAN_FALLBACK_IP:-223.5.5.5}
+
+mkdir -p "$STATE_DIR" 2>/dev/null || true
+
+now() { date +%s; }
+
+read_int() {
+  local v
+  v=$(cat "$1" 2>/dev/null || echo 0)
+  case "$v" in ''|*[!0-9]*) echo 0 ;; *) echo "$v" ;; esac
+}
+
+write_int() {
+  printf '%s\n' "$1" > "$2"
+}
+
+log_evt() {
+  printf '%s %s\n' "$(date '+%F %T')" "$*" >> "$LOG_FILE"
+  if [ "$(wc -l < "$LOG_FILE" 2>/dev/null || echo 0)" -gt 240 ]; then
+    tail -n 200 "$LOG_FILE" > "$LOG_FILE.tmp" 2>/dev/null && mv "$LOG_FILE.tmp" "$LOG_FILE" 2>/dev/null || true
+  fi
+}
+
+write_status() {
+  local state="$1" hs="$2" fail="$3" action="$4" detail="$5" tmp
+  tmp=$(mktemp "$STATE_DIR/status.XXXXXX" 2>/dev/null) || tmp="$STATUS_FILE.tmp"
+  cat > "$tmp" <<EOF
+{"ok":true,"iface":"$AWG_IF","state":"$state","handshake_age":$hs,"fail_count":$fail,"last_action":"$action","detail":"$detail","ts":$(now)}
+EOF
+  mv "$tmp" "$STATUS_FILE" 2>/dev/null || true
+}
+
+awg_dns() {
+  local d=""
+  [ -f "$AWG_META" ] && d=$(sed -n 's/^DNS=//p' "$AWG_META" 2>/dev/null | head -1 | tr -d '\r ')
+  [ -n "$d" ] || d="10.0.0.1"
+  printf '%s' "$d"
+}
+
+awg_hs_age() {
+  local ts cur
+  ts=$(awg show "$AWG_IF" latest-handshakes 2>/dev/null | awk 'NR==1 {print $2}')
+  case "$ts" in
+    ''|*[!0-9]*|0) echo -1; return ;;
+  esac
+  cur=$(now)
+  echo $((cur - ts))
+}
+
+awg_sport() {
+  awg show "$AWG_IF" listen-port 2>/dev/null | tr -dc '0-9'
+}
+
+awg_dport() {
+  awg show "$AWG_IF" endpoints 2>/dev/null | awk 'NR==1 {sub(/^.*:/, "", $2); print $2}' | tr -dc '0-9'
+}
+
+awg_transfer_pair() {
+  awg show "$AWG_IF" transfer 2>/dev/null | awk 'NR==1 {print ($2+0)" "($3+0)}'
+}
+
+conntrack_pkts_pair() {
+  local sp="$1" dp="$2"
+  [ -n "$sp" ] && [ -n "$dp" ] && [ -r "$CONNTRACK_FILE" ] || { echo "0 0"; return; }
+  awk -v sp="sport=$sp" -v dp="dport=$dp" '
+    $0 ~ /udp/ && index($0, sp) > 0 && index($0, dp) > 0 {
+      c = 0; o = 0; r = 0
+      for (i = 1; i <= NF; i++) {
+        if ($i ~ /^packets=/) {
+          val = substr($i, 9) + 0
+          c++
+          if (c == 1) o = val
+          else if (c == 2) r = val
+        }
+      }
+      print o " " r
+      found = 1
+      exit
+    }
+    END { if (!found) print "0 0" }
+  ' "$CONNTRACK_FILE" 2>/dev/null || echo "0 0"
+}
+
+probe_tunnel_dns() {
+  local dns="$1"
+  ping -c 1 -W 2 "$dns" >/dev/null 2>&1 && return 0
+  command -v nslookup >/dev/null 2>&1 && nslookup example.com "$dns" >/dev/null 2>&1 && return 0
+  return 1
+}
+
+wan_is_up() {
+  local gw
+  gw=$(ip route show default 2>/dev/null | awk '/via/ {print $3; exit}')
+  if [ -n "$gw" ] && ping -c 1 -W 2 "$gw" >/dev/null 2>&1; then
+    return 0
+  fi
+  ping -c 1 -W 2 "$WAN_FALLBACK_IP" >/dev/null 2>&1 && return 0
+  return 1
+}
+
+openclash_is_running() {
+  pgrep -f '/etc/openclash/clash' >/dev/null 2>&1 || pgrep -f 'clash_meta' >/dev/null 2>&1
+}
+
+capture_evidence() {
+  local hs="$1" dns="$2" sp dp ct1 ct2 o1 r1 o2 r2 tr1 tr2 rx1 tx1 rx2 tx2 od rd verdict
+  sp=$(awg_sport)
+  dp=$(awg_dport)
+  ct1=$(conntrack_pkts_pair "$sp" "$dp")
+  tr1=$(awg_transfer_pair)
+  o1=$(echo "$ct1" | awk '{print $1+0}'); r1=$(echo "$ct1" | awk '{print $2+0}')
+  rx1=$(echo "$tr1" | awk '{print $1+0}'); tx1=$(echo "$tr1" | awk '{print $2+0}')
+
+  # Nudge tunnel so kernel attempts handshake initiation during sampling window
+  ping -c 1 -W 1 "$dns" >/dev/null 2>&1 || true
+  [ "$EVIDENCE_SAMPLE_SEC" -gt 0 ] && sleep "$EVIDENCE_SAMPLE_SEC"
+
+  ct2=$(conntrack_pkts_pair "$sp" "$dp")
+  tr2=$(awg_transfer_pair)
+  o2=$(echo "$ct2" | awk '{print $1+0}'); r2=$(echo "$ct2" | awk '{print $2+0}')
+  rx2=$(echo "$tr2" | awk '{print $1+0}'); tx2=$(echo "$tr2" | awk '{print $2+0}')
+
+  od=$((o2 - o1)); rd=$((r2 - r1))
+  if [ "$od" -gt 0 ] && [ "$rd" -le 0 ]; then
+    verdict="path_or_nat_drop"
+  elif [ "$od" -eq 0 ] && [ "$rd" -eq 0 ]; then
+    verdict="kernel_tx_stalled_or_no_ct"
+  else
+    verdict="bidirectional_seen"
+  fi
+  log_evt "EVIDENCE hs_age=${hs}s sport=${sp:-0} dport=${dp:-0} ct_orig_delta=${od} ct_reply_delta=${rd} tx_delta=$((tx2 - tx1)) rx_delta=$((rx2 - rx1)) verdict=${verdict}"
+}
+
+cmd_check() {
+  local hs dns fail last_rec consec eff_cd cur new_hs new_sp
+
+  # 1. Only active in Kernel AWG mode (never interfere with OpenClash or active mode switches)
+  if ! command -v awg >/dev/null 2>&1 || ! ip link show "$AWG_IF" >/dev/null 2>&1; then
+    write_status "idle_no_awg" -1 0 "none" "awg_interface_absent"
+    return 0
+  fi
+  if openclash_is_running; then
+    write_status "idle_openclash" -1 0 "none" "openclash_running"
+    return 0
+  fi
+  if [ -f "$MODE_LOCK" ]; then
+    local lock_age
+    lock_age=$(( $(now) - $(date -r "$MODE_LOCK" +%s 2>/dev/null || now) ))
+    if [ "$lock_age" -ge 0 ] && [ "$lock_age" -lt 120 ]; then
+      write_status "idle_mode_switch" -1 0 "none" "mode_switch_in_progress"
+      return 0
+    fi
+  fi
+
+  dns=$(awg_dns)
+  hs=$(awg_hs_age)
+
+  # 2. Fast-path healthy check
+  if [ "$hs" -ge 0 ] && [ "$hs" -le "$STALE_SEC" ]; then
+    write_int 0 "$FAIL_FILE"
+    write_int 0 "$CONSEC_REC_FILE"
+    write_status "healthy" "$hs" 0 "none" "ok"
+    return 0
+  fi
+
+  # 3. Secondary tunnel probe before counting failure (handles quiet periods that immediately rekey on probe)
+  if probe_tunnel_dns "$dns"; then
+    hs=$(awg_hs_age)
+    write_int 0 "$FAIL_FILE"
+    write_int 0 "$CONSEC_REC_FILE"
+    write_status "healthy" "$hs" 0 "none" "dns_probe_ok"
+    return 0
+  fi
+
+  # 4. Upstream WAN guard: never touch AWG when the WAN/ISP link itself is down
+  if ! wan_is_up; then
+    log_evt "WAN_DOWN hs_age=${hs}s skipping_awg_recovery"
+    write_status "wan_down" "$hs" "$(read_int "$FAIL_FILE")" "skip_wan_down" "upstream_wan_unreachable"
+    return 0
+  fi
+
+  # 5. Consecutive failure threshold
+  fail=$(( $(read_int "$FAIL_FILE") + 1 ))
+  write_int "$fail" "$FAIL_FILE"
+  if [ "$fail" -lt "$FAIL_THRESHOLD" ]; then
+    log_evt "DEGRADED hs_age=${hs}s fail=${fail}/${FAIL_THRESHOLD}"
+    write_status "degraded" "$hs" "$fail" "none" "waiting_threshold"
+    return 0
+  fi
+
+  # 6. Cooldown & backoff guard
+  cur=$(now)
+  last_rec=$(read_int "$LAST_REC_FILE")
+  consec=$(read_int "$CONSEC_REC_FILE")
+  eff_cd=$COOLDOWN_SEC
+  [ "$consec" -ge "$MAX_FAST_RECOVERIES" ] && eff_cd=$BACKOFF_SEC
+  if [ "$last_rec" -gt 0 ] && [ $((cur - last_rec)) -lt "$eff_cd" ]; then
+    write_status "cooldown" "$hs" "$fail" "cooldown" "waiting_${eff_cd}s"
+    return 0
+  fi
+
+  # 7. Capture root-cause evidence before mutating socket/interface
+  capture_evidence "$hs" "$dns"
+  write_int "$cur" "$LAST_REC_FILE"
+
+  # 8. Stage 1: Rotate local UDP source port without tearing down interface or routes
+  awg set "$AWG_IF" listen-port 0 >/dev/null 2>&1 || true
+  ping -c 1 -W 2 "$dns" >/dev/null 2>&1 || true
+  [ "$RECOVER_WAIT_SEC" -gt 0 ] && sleep "$RECOVER_WAIT_SEC"
+  new_hs=$(awg_hs_age)
+  if [ "$new_hs" -ge 0 ] && [ "$new_hs" -le 60 ] && probe_tunnel_dns "$dns"; then
+    new_sp=$(awg_sport)
+    write_int 0 "$FAIL_FILE"
+    write_int 0 "$CONSEC_REC_FILE"
+    log_evt "RECOVERED stage=1_rebind new_sport=${new_sp:-0} hs_age=${new_hs}s"
+    write_status "recovered" "$new_hs" 0 "stage1_rebind_ok" "new_sport_${new_sp:-0}"
+    return 0
+  fi
+
+  # 9. Stage 2: Fallback full awg-router restart
+  log_evt "STAGE1_FAILED hs_age=${new_hs}s escalating_to_stage2_restart"
+  "$AWG_INIT" restart >/dev/null 2>&1 || true
+  [ "$RECOVER_WAIT_SEC" -gt 0 ] && sleep "$RECOVER_WAIT_SEC"
+  ping -c 1 -W 2 "$dns" >/dev/null 2>&1 || true
+  new_hs=$(awg_hs_age)
+  if [ "$new_hs" -ge 0 ] && [ "$new_hs" -le 60 ] && probe_tunnel_dns "$dns"; then
+    new_sp=$(awg_sport)
+    write_int 0 "$FAIL_FILE"
+    write_int 0 "$CONSEC_REC_FILE"
+    log_evt "RECOVERED stage=2_restart new_sport=${new_sp:-0} hs_age=${new_hs}s"
+    write_status "recovered" "$new_hs" 0 "stage2_restart_ok" "new_sport_${new_sp:-0}"
+    return 0
+  fi
+
+  write_int 0 "$FAIL_FILE"
+  write_int $((consec + 1)) "$CONSEC_REC_FILE"
+  log_evt "RECOVERY_FAILED hs_age=${new_hs}s consec_failures=$((consec + 1))"
+  write_status "failed" "$new_hs" 0 "stage2_restart_failed" "will_retry_after_cooldown"
+  return 1
+}
+
+case "${1:-check}" in
+  check) cmd_check ;;
+  status)
+    [ -f "$STATUS_FILE" ] && cat "$STATUS_FILE" || printf '{"ok":true,"iface":"%s","state":"unknown","handshake_age":-1,"fail_count":0,"last_action":"none","detail":"","ts":%s}\n' "$AWG_IF" "$(now)"
+    ;;
+  log)
+    [ -f "$LOG_FILE" ] && tail -n 80 "$LOG_FILE" || true
+    ;;
+  *)
+    echo "Usage: $0 {check|status|log}" >&2
+    exit 2
+    ;;
+esac

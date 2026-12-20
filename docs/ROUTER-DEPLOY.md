@@ -1,69 +1,74 @@
-# Router companion deployment
+# Router Companion Deployment (v2)
 
-The companion consists of:
+The OpenWrt companion consists of:
 
-- `/usr/sbin/leakguard` — periodic IP/DNS check, state machine, nftables block.
-- `/etc/init.d/leakguard` — procd service (not started by the installer).
-- `/etc/leakguard.conf` — interface/timing configuration.
-- `/etc/leakguard.token` — random LAN control token (600).
-- `<uhttpd-home>/cgi-bin/oc` — LAN-only control endpoint used by the app;
-  the installer detects `/www` or `/www-control`.
+- `/usr/lib/oclink/oc-json.sh` — JSON helpers, error schema, secret/URL masking.
+- `/usr/lib/oclink/oc-openwrt.sh` — Style B OpenWrt monitoring & guarded writes.
+- `/usr/sbin/oc-mode-manager` — 4-way mode switcher (`awg` / `hy2` / `airport` / `direct`)
+  with `flock`, atomic config snapshot, read-back verification, and auto-rollback.
+- `/usr/sbin/oc-awg-manager` — Multi-profile Kernel AmneziaWG VPS manager (`/etc/awg/profiles/`).
+- `/usr/sbin/oc-airport-manager` — Multi-source Airport subscription manager (`/etc/openclash/airports/`).
+- `/usr/sbin/leakguard` & `/etc/init.d/leakguard` — All-mode read-only health check & alert daemon
+  (`AUTO_BLOCK=0` by default; configurable `CHECK_INTERVAL` & `AUTO_CHECK`).
+- `/www-oclink/cgi-bin/oc` — Dedicated LAN-only `uhttpd.oclink` CGI endpoint on `<lan-ip>:8081`
+  (leaves `:80` LuCI completely untouched).
+- `/etc/leakguard.conf` — Interface, timing, and safety configuration.
+- `/etc/leakguard.token` — Random LAN Bearer token (`chmod 600`).
 
-## Install (writes files only)
+## Install
 
-From a checkout of this repository, copy the `router/` directory to the
-router and run:
+Stream `router/` to the router (works even on OpenWrt dropbear without SFTP) and run `install.sh`:
 
 ```sh
-sh router/install.sh
+tar -C router -czf - . | ssh root@<router-lan-ip> 'mkdir -p /tmp/oclink && tar -C /tmp/oclink -xzf - && sh /tmp/oclink/install.sh'
 ```
 
-This does **not** start the daemon and does **not** touch nftables.
-
-Read the token on the router (do not paste it into a public issue):
+Verify the LAN-only listener and read the Bearer token (never commit or share it):
 
 ```sh
 cat /etc/leakguard.token
+ss -tlnp | grep 8081
 ```
 
-Enter the same token in the Android app under "LeakGuard Token".
+## Health Check & Read-Only Default
 
-## Dry run first
+By default `/etc/leakguard.conf` ships with:
 
-Set `DRY_RUN=1` in `/etc/leakguard.conf`, then start manually:
+```sh
+DRY_RUN=0
+AUTO_BLOCK=0
+AUTO_CHECK=1
+CHECK_INTERVAL=30
+```
+
+Run an immediate check:
 
 ```sh
 /usr/sbin/leakguard check
 cat /tmp/leakguard/status.json
 ```
 
-Expected: state JSON with egress IP, DNS observation, and `blocked:false`;
-no `inet leakguard` nft table. Do not run this without the user's confirmation.
+Expected: `read_only: true`, `auto_block: false`, `blocked: false`, and **no** `inet leakguard`
+nftables table. Blocking only happens if the explicitly triggers a manual block with
+2-step confirmation (`action=block&confirm=1`), or explicitly enables `AUTO_BLOCK=1`.
 
-## Live mode (separate approval required)
-
-After reviewing the dry-run evidence and with explicit approval:
-
-1. Set `DRY_RUN=0`.
-2. `/etc/init.d/leakguard start`.
-3. Verify `/tmp/leakguard/status.json` and the nft table state.
-4. Force a mismatch in a controlled test; verify the grace timer and block.
-
-## Rollback
+## Rollback / Uninstall Safety
 
 ```sh
 /etc/init.d/leakguard stop
 nft delete table inet leakguard 2>/dev/null || true
 ```
 
-The app's "继续使用" calls `/usr/sbin/leakguard allow`, which removes the
-nft table for the configured grace window and records the reason in the
-status JSON.
+To restore the previous proxy mode after any mode switch:
 
-## Safety notes
+```sh
+/usr/sbin/oc-mode-manager rollback
+```
 
-- Blocking is `forward` only; router input/SSH/control remains reachable.
-- `LAN_IF=br-lan`, `WAN_IF=eth1` by default; verify before live mode.
-- The daemon's DNS check is a heuristic (resolver egress + EDNS); it is not
-  a guarantee of leak-free operation.
-- Never expose `/www-control` or the controller API to the WAN.
+## Safety Notes
+
+- All API calls should pass `Authorization: Bearer <token>` (avoid tokens in URLs/logs).
+- Manual block rules apply only to `forward` traffic (`br-lan -> wan`); router `input`
+  (SSH, LuCI `:80`, control API `:8081`) always remains reachable.
+- Never bind `uhttpd.oclink` to `0.0.0.0` or expose `:8081` / `:9090` to WAN.
+- See [`docs/CONTROL-API.md`](CONTROL-API.md) for the complete endpoint specification.

@@ -13,14 +13,30 @@ AWG_DIR=${AWG_DIR:-/etc/awg}
 PROFILES_DIR="$AWG_DIR/profiles"
 ACTIVE_CONF="$AWG_DIR/awgtest.conf"
 ACTIVE_META="$AWG_DIR/active.meta"
+TRANS_CONF=${AWG_TRANS_CONF:-$AWG_DIR/transport.conf}
+TRANS_KEY_FILE=${AWG_TRANS_KEY_FILE:-$AWG_DIR/transport.key}
+SPEEDER_BIN=${SPEEDER_BIN:-/usr/local/bin/speederv2}
+UDP2RAW_BIN=${UDP2RAW_BIN:-/usr/local/bin/udp2raw}
+FEC_PID_FILE=${FEC_PID_FILE:-/var/run/oc-speederv2.pid}
+UDP2RAW_PID_FILE=${UDP2RAW_PID_FILE:-/var/run/oc-udp2raw.pid}
 AWG_INIT=${AWG_INIT:-/etc/init.d/awg-router}
 AWG_IF=${AWG_IF:-awgtest}
+AWG_HANDSHAKE_WAIT_SEC=${AWG_HANDSHAKE_WAIT_SEC:-12}
+case "$AWG_HANDSHAKE_WAIT_SEC" in ''|*[!0-9]*) AWG_HANDSHAKE_WAIT_SEC=12 ;; esac
+[ "$AWG_HANDSHAKE_WAIT_SEC" -lt 1 ] && AWG_HANDSHAKE_WAIT_SEC=1
+[ "$AWG_HANDSHAKE_WAIT_SEC" -gt 30 ] && AWG_HANDSHAKE_WAIT_SEC=30
 
 mkdir -p "$PROFILES_DIR"
 chmod 700 "$AWG_DIR" "$PROFILES_DIR" 2>/dev/null || true
 
 sanitize_id() {
-  printf '%s' "$1" | tr -cd 'A-Za-z0-9._-' | cut -c1-48
+  local s
+  s=$(printf '%s' "$1" | tr -cd 'A-Za-z0-9._-' | cut -c1-48)
+  case "$s" in ""|"."|".."|.* ) printf '' ;; *) printf '%s' "$s" ;; esac
+}
+
+strip_nl() {
+  printf '%s' "$1" | tr -d '\r\n'
 }
 
 extract_field() {
@@ -98,17 +114,21 @@ cmd_list() {
 cmd_save() {
   # Reads JSON payload from stdin:
   # {id, label, endpoint, public_key, private_key, address, dns, mtu, jc, jmin, jmax, s1, s2, s3, s4, h1, h2, h3, h4, keepalive}
-  local body tmp id label ep pub priv addr dns mtu jc jmin jmax s1 s2 s3 s4 h1 h2 h3 h4 ka existing_priv
+  local body tmp id label ep pub priv addr dns mtu jc jmin jmax s1 s2 s3 s4 h1 h2 h3 h4 ka existing_priv active_name
+  if [ -t 0 ]; then
+    json_err "缺少 JSON 请求体（请通过 stdin 传入）" "BAD_BODY"
+    exit 1
+  fi
   tmp=$(mktemp /tmp/oc-awg-save.XXXXXX)
   cat > "$tmp"
   jg() { jsonfilter -i "$tmp" -e "$1" 2>/dev/null | head -1; }
   id=$(sanitize_id "$(jg '@.id')")
-  label=$(jg '@.label'); [ -n "$label" ] || label="$id"
-  ep=$(jg '@.endpoint')
-  pub=$(jg '@.public_key')
-  priv=$(jg '@.private_key')
-  addr=$(jg '@.address'); [ -n "$addr" ] || addr="10.0.0.2/32"
-  dns=$(jg '@.dns'); [ -n "$dns" ] || dns="10.0.0.1"
+  label=$(strip_nl "$(jg '@.label')"); [ -n "$label" ] || label="$id"
+  ep=$(strip_nl "$(jg '@.endpoint')")
+  pub=$(strip_nl "$(jg '@.public_key')")
+  priv=$(strip_nl "$(jg '@.private_key')")
+  addr=$(strip_nl "$(jg '@.address')"); [ -n "$addr" ] || addr="10.0.0.2/32"
+  dns=$(strip_nl "$(jg '@.dns')"); [ -n "$dns" ] || dns="10.0.0.1"
   mtu=$(json_int "$(jg '@.mtu')" 1280)
   jc=$(json_int "$(jg '@.jc')" 4)
   jmin=$(json_int "$(jg '@.jmin')" 40)
@@ -117,15 +137,17 @@ cmd_save() {
   s2=$(json_int "$(jg '@.s2')" 0)
   s3=$(json_int "$(jg '@.s3')" 0)
   s4=$(json_int "$(jg '@.s4')" 0)
-  h1=$(jg '@.h1'); [ -n "$h1" ] || h1="1"
-  h2=$(jg '@.h2'); [ -n "$h2" ] || h2="2"
-  h3=$(jg '@.h3'); [ -n "$h3" ] || h3="3"
-  h4=$(jg '@.h4'); [ -n "$h4" ] || h4="4"
+  h1=$(strip_nl "$(jg '@.h1')"); [ -n "$h1" ] || h1="1"
+  h2=$(strip_nl "$(jg '@.h2')"); [ -n "$h2" ] || h2="2"
+  h3=$(strip_nl "$(jg '@.h3')"); [ -n "$h3" ] || h3="3"
+  h4=$(strip_nl "$(jg '@.h4')"); [ -n "$h4" ] || h4="4"
   ka=$(json_int "$(jg '@.keepalive')" 25)
   rm -f "$tmp"
 
   [ -n "$id" ] || { json_err "配置 ID 不能为空且仅限字母数字._-" "BAD_ID"; exit 1; }
-  [ -n "$ep" ] || { json_err "Endpoint 不能为空 (host:port)" "BAD_ENDPOINT"; exit 1; }
+  valid_host_port "$ep" || { json_err "Endpoint 格式无效 (host:port)" "BAD_ENDPOINT"; exit 1; }
+  case "$dns" in ''|*[!0-9A-Fa-f:.]*) json_err "DNS 地址格式无效" "BAD_DNS"; exit 1 ;; esac
+  case "$addr" in ''|*[!0-9A-Fa-f:./]*) json_err "本地隧道地址格式无效" "BAD_ADDR"; exit 1 ;; esac
   [ -n "$pub" ] || { json_err "对端公钥 PublicKey 不能为空" "BAD_PUBKEY"; exit 1; }
   if [ -z "$priv" ] && [ -f "$PROFILES_DIR/$id.conf" ]; then
     existing_priv=$(extract_field "$PROFILES_DIR/$id.conf" "PrivateKey")
@@ -161,7 +183,7 @@ EOF
   mv "$PROFILES_DIR/$id.conf.tmp" "$PROFILES_DIR/$id.conf"
   chmod 600 "$PROFILES_DIR/$id.conf"
 
-  cat > "$PROFILES_DIR/$id.meta" <<EOF
+  cat > "$PROFILES_DIR/$id.meta.tmp" <<EOF
 NAME=$id
 LABEL=$label
 ADDRESS=$addr
@@ -169,7 +191,17 @@ DNS=$dns
 MTU=$mtu
 ENABLED=1
 EOF
+  mv "$PROFILES_DIR/$id.meta.tmp" "$PROFILES_DIR/$id.meta"
   chmod 600 "$PROFILES_DIR/$id.meta"
+
+  # Keep active.conf / active.meta synchronized when editing the currently active profile
+  active_name=""
+  [ -f "$ACTIVE_META" ] && active_name=$(sed -n 's/^NAME=//p' "$ACTIVE_META" 2>/dev/null | head -1)
+  if [ "$id" = "$active_name" ]; then
+    cp "$PROFILES_DIR/$id.conf" "$ACTIVE_CONF" && chmod 600 "$ACTIVE_CONF"
+    cp "$PROFILES_DIR/$id.meta" "$ACTIVE_META" && chmod 600 "$ACTIVE_META"
+  fi
+
   printf '{"ok":true,"id":%s,"label":%s,"endpoint":%s}\n' \
     "$(json_str "$id")" "$(json_str "$label")" "$(json_str "$ep")"
 }
@@ -212,7 +244,7 @@ cmd_select() {
     "$AWG_INIT" restart >/tmp/oc-awg-select.log 2>&1 || true
     ping -c 1 -W 3 "$dns" >/dev/null 2>&1 || true
     i=0; hs=0
-    while [ "$i" -lt 10 ]; do
+    while [ "$i" -lt "$AWG_HANDSHAKE_WAIT_SEC" ]; do
       hs=$(awg show "$AWG_IF" latest-handshakes 2>/dev/null | awk 'NF>=2 {print $2; exit}')
       case "$hs" in ''|0|*[!0-9]*) ;; *) break ;; esac
       ping -c 1 -W 2 "$dns" >/dev/null 2>&1 || true
@@ -221,8 +253,8 @@ cmd_select() {
     done
     case "${hs:-0}" in
       ''|0|*[!0-9]*)
-        [ -f "$bak_conf" ] && cp "$bak_conf" "$ACTIVE_CONF" && chmod 600 "$ACTIVE_CONF"
-        [ -f "$bak_meta" ] && cp "$bak_meta" "$ACTIVE_META" && chmod 600 "$ACTIVE_META"
+        [ -s "$bak_conf" ] && cp "$bak_conf" "$ACTIVE_CONF" && chmod 600 "$ACTIVE_CONF"
+        [ -s "$bak_meta" ] && cp "$bak_meta" "$ACTIVE_META" && chmod 600 "$ACTIVE_META"
         "$AWG_INIT" restart >/dev/null 2>&1 || true
         rm -f "$bak_conf" "$bak_meta"
         json_err "新 AWG 配置握手失败，已自动回滚到旧配置" "HANDSHAKE_FAILED" "verify" true true
@@ -240,10 +272,202 @@ cmd_select() {
   printf '{"ok":true,"active":%s,"reloaded":%s}\n' "$(json_str "$id")" "$reloaded"
 }
 
+trans_get() {
+  [ -f "$TRANS_CONF" ] || return 0
+  sed -n "s/^$1=//p" "$TRANS_CONF" 2>/dev/null | head -1 | tr -d '\r'
+}
+
+pid_alive() {
+  local pf="$1"
+  [ -f "$pf" ] || return 1
+  local p
+  p=$(cat "$pf" 2>/dev/null | tr -cd '0-9')
+  [ -n "$p" ] && kill -0 "$p" 2>/dev/null
+}
+
+valid_host_port() {
+  printf '%s' "$1" | awk '
+    /^\[[0-9A-Fa-f:]+\]:[0-9]+$/ { p=substr($0, index($0, "]:")+2)+0; exit (p>=1 && p<=65535 ? 0 : 1) }
+    /^[A-Za-z0-9._-]+:[0-9]+$/ { n=split($0, a, ":"); p=a[n]+0; exit (n==2 && p>=1 && p<=65535 ? 0 : 1) }
+    { exit 1 }
+  '
+}
+
+valid_ip_port() {
+  printf '%s' "$1" | awk '
+    /^\[[0-9A-Fa-f:]+\]:[0-9]+$/ { p=substr($0, index($0, "]:")+2)+0; exit (p>=1 && p<=65535 ? 0 : 1) }
+    /^([0-9]{1,3}\.){3}[0-9]{1,3}:[0-9]+$/ { n=split($0, a, ":"); p=a[n]+0; exit (n==2 && p>=1 && p<=65535 ? 0 : 1) }
+    { exit 1 }
+  '
+}
+
+cmd_transport_get() {
+  local mode fec_srv raw_srv fec_mode fec_param fec_to direct_ep fec_avail raw_avail fec_run raw_run has_key
+  mode=$(trans_get TRANSPORT | tr -d ' ')
+  case "$mode" in fec|fec_faketcp) ;; *) mode="direct" ;; esac
+  fec_srv=$(trans_get FEC_SERVER | tr -d ' ')
+  raw_srv=$(trans_get RAW_SERVER | tr -d ' ')
+  fec_mode=$(json_int "$(trans_get FEC_MODE)" 0)
+  fec_param=$(trans_get FEC_PARAM | tr -cd '0-9:,'); [ -n "$fec_param" ] || fec_param="20:10"
+  fec_to=$(json_int "$(trans_get FEC_TIMEOUT)" 8)
+  direct_ep=$(extract_field "$ACTIVE_CONF" "Endpoint")
+  fec_avail=false; [ -x "$SPEEDER_BIN" ] && fec_avail=true
+  raw_avail=false; [ -x "$SPEEDER_BIN" ] && [ -x "$UDP2RAW_BIN" ] && command -v nft >/dev/null 2>&1 && raw_avail=true
+  fec_run=false; pid_alive "$FEC_PID_FILE" && fec_run=true
+  raw_run=false; pid_alive "$UDP2RAW_PID_FILE" && raw_run=true
+  has_key=false; [ -s "$TRANS_KEY_FILE" ] && has_key=true
+  printf '{"ok":true,"transport":%s,"fec_available":%s,"faketcp_available":%s,"fec_running":%s,"udp2raw_running":%s,"fec_server":%s,"raw_server":%s,"fec_mode":%s,"fec_param":%s,"fec_timeout":%s,"direct_endpoint":%s,"has_key":%s}\n' \
+    "$(json_str "$mode")" "$fec_avail" "$raw_avail" "$fec_run" "$raw_run" \
+    "$(json_str "$fec_srv")" "$(json_str "$raw_srv")" \
+    "$fec_mode" "$(json_str "$fec_param")" "$fec_to" \
+    "$(json_str "$direct_ep")" "$has_key"
+}
+
+cmd_transport_set() {
+  local req_mode="${1:-}" tmp j_mode j_fec_srv j_raw_srv j_fec_mode j_fec_param j_fec_to j_fec_iv j_fec_mtu j_fec_sbuf j_key
+  local cur_mode fec_srv raw_srv fec_mode fec_param fec_to fec_iv fec_mtu fec_sbuf fec_lport raw_lport raw_fec_lport
+  local bak_conf bak_key hs i dns
+
+  tmp=$(mktemp /tmp/oc-awg-trans.XXXXXX)
+  if [ ! -t 0 ]; then
+    cat > "$tmp" 2>/dev/null || true
+  fi
+  jg() { [ -s "$tmp" ] && jsonfilter -i "$tmp" -e "$1" 2>/dev/null | head -1 || true; }
+
+  j_mode=$(jg '@.transport'); [ -n "$j_mode" ] || j_mode=$(jg '@.mode')
+  [ -n "$req_mode" ] || req_mode="$j_mode"
+  cur_mode=$(trans_get TRANSPORT | tr -d ' ')
+  case "$cur_mode" in fec|fec_faketcp) ;; *) cur_mode="direct" ;; esac
+  [ -n "$req_mode" ] || req_mode="$cur_mode"
+  case "$req_mode" in
+    direct|fec|fec_faketcp) ;;
+    *) rm -f "$tmp"; json_err "不支持的传输层模式: $req_mode (可选 direct / fec / fec_faketcp)" "BAD_TRANSPORT"; exit 1 ;;
+  esac
+
+  fec_srv=$(jg '@.fec_server'); [ -n "$fec_srv" ] || fec_srv=$(trans_get FEC_SERVER | tr -d ' ')
+  raw_srv=$(jg '@.raw_server'); [ -n "$raw_srv" ] || raw_srv=$(trans_get RAW_SERVER | tr -d ' ')
+  j_fec_mode=$(jg '@.fec_mode'); [ -n "$j_fec_mode" ] && fec_mode="$j_fec_mode" || fec_mode=$(trans_get FEC_MODE)
+  fec_mode=$(json_int "$fec_mode" 0)
+  j_fec_param=$(jg '@.fec_param'); [ -n "$j_fec_param" ] && fec_param="$j_fec_param" || fec_param=$(trans_get FEC_PARAM)
+  [ -n "$fec_param" ] || fec_param="20:10"
+  j_fec_to=$(jg '@.fec_timeout'); [ -n "$j_fec_to" ] && fec_to="$j_fec_to" || fec_to=$(trans_get FEC_TIMEOUT)
+  fec_to=$(json_int "$fec_to" 8)
+  j_fec_iv=$(jg '@.fec_interval'); [ -n "$j_fec_iv" ] && fec_iv="$j_fec_iv" || fec_iv=$(trans_get FEC_INTERVAL)
+  fec_iv=$(printf '%s' "$fec_iv" | tr -cd '0-9:')
+  j_fec_mtu=$(jg '@.fec_mtu'); [ -n "$j_fec_mtu" ] && fec_mtu="$j_fec_mtu" || fec_mtu=$(trans_get FEC_MTU)
+  fec_mtu=$(printf '%s' "$fec_mtu" | tr -cd '0-9')
+  j_fec_sbuf=$(jg '@.fec_sock_buf'); [ -n "$j_fec_sbuf" ] && fec_sbuf="$j_fec_sbuf" || fec_sbuf=$(trans_get FEC_SOCK_BUF)
+  fec_sbuf=$(printf '%s' "$fec_sbuf" | tr -cd '0-9')
+  j_key=$(jg '@.key' | tr -d '\r\n')
+  rm -f "$tmp"
+
+  case "$fec_mode" in 0|1) ;; *) json_err "FEC 模式仅支持 0 或 1" "BAD_FEC_MODE"; exit 1 ;; esac
+  case "$fec_param" in ''|*[!0-9:,]*) json_err "FEC 参数格式无效（例如 20:10）" "BAD_FEC_PARAM"; exit 1 ;; esac
+  if [ "$fec_to" -lt 0 ] || [ "$fec_to" -gt 100 ]; then
+    json_err "FEC 超时必须在 0-100ms 之间" "BAD_FEC_TIMEOUT"; exit 1
+  fi
+  if [ -n "$fec_srv" ] && ! valid_host_port "$fec_srv"; then
+    json_err "FEC 服务端地址格式无效 (host:port)" "BAD_FEC_SERVER"; exit 1
+  fi
+  if [ -n "$raw_srv" ] && ! valid_host_port "$raw_srv"; then
+    json_err "FakeTCP 服务端地址格式无效 (host:port)" "BAD_RAW_SERVER"; exit 1
+  fi
+  if [ "$req_mode" = "fec_faketcp" ] && [ -n "$raw_srv" ] && ! valid_ip_port "$raw_srv"; then
+    json_err "FakeTCP 服务端地址请填写 IP:端口（如 203.0.113.10:4096 或 [2001:db8::1]:4096，nft 需按 IP 拦截 RST）" "BAD_RAW_SERVER"; exit 1
+  fi
+
+  if [ "$req_mode" = "fec" ]; then
+    [ -x "$SPEEDER_BIN" ] || { json_err "路由器未安装 speederv2 ($SPEEDER_BIN)" "BIN_MISSING"; exit 1; }
+    [ -n "$fec_srv" ] || { json_err "请先填写 FEC 服务端地址 (host:port)" "MISSING_FEC_SERVER"; exit 1; }
+    if [ -z "$j_key" ] && [ ! -s "$TRANS_KEY_FILE" ]; then
+      json_err "请先配置传输层共享密钥" "MISSING_KEY"; exit 1
+    fi
+  elif [ "$req_mode" = "fec_faketcp" ]; then
+    [ -x "$SPEEDER_BIN" ] && [ -x "$UDP2RAW_BIN" ] || { json_err "路由器未安装 speederv2 或 udp2raw" "BIN_MISSING"; exit 1; }
+    command -v nft >/dev/null 2>&1 || { json_err "路由器缺少 nft 命令（FakeTCP 需要 nft 拦 RST）" "BIN_MISSING"; exit 1; }
+    [ -n "$raw_srv" ] || { json_err "请先填写 FakeTCP 服务端地址 (host:port)" "MISSING_RAW_SERVER"; exit 1; }
+    if [ -z "$j_key" ] && [ ! -s "$TRANS_KEY_FILE" ]; then
+      json_err "请先配置传输层共享密钥" "MISSING_KEY"; exit 1
+    fi
+  fi
+
+  bak_conf=$(mktemp /tmp/oc-awg-prev-trans.XXXXXX)
+  bak_key=$(mktemp /tmp/oc-awg-prev-tkey.XXXXXX)
+  [ -f "$TRANS_CONF" ] && cp "$TRANS_CONF" "$bak_conf" && chmod 600 "$bak_conf"
+  [ -f "$TRANS_KEY_FILE" ] && cp "$TRANS_KEY_FILE" "$bak_key" && chmod 600 "$bak_key"
+
+  fec_lport=$(trans_get FEC_LOCAL_PORT | tr -cd '0-9'); [ -n "$fec_lport" ] || fec_lport=4097
+  raw_lport=$(trans_get RAW_LOCAL_PORT | tr -cd '0-9'); [ -n "$raw_lport" ] || raw_lport=4096
+  raw_fec_lport=$(trans_get RAW_FEC_LOCAL_PORT | tr -cd '0-9'); [ -n "$raw_fec_lport" ] || raw_fec_lport=4095
+
+  umask 077
+  if [ -n "$j_key" ]; then
+    printf '%s\n' "$j_key" > "$TRANS_KEY_FILE.tmp" && mv "$TRANS_KEY_FILE.tmp" "$TRANS_KEY_FILE"
+    chmod 600 "$TRANS_KEY_FILE"
+  fi
+  cat > "$TRANS_CONF.tmp" <<EOF
+TRANSPORT=$req_mode
+FEC_SERVER=$fec_srv
+FEC_LOCAL_PORT=$fec_lport
+FEC_MODE=$fec_mode
+FEC_PARAM=$fec_param
+FEC_TIMEOUT=$fec_to
+${fec_iv:+FEC_INTERVAL=$fec_iv}
+${fec_mtu:+FEC_MTU=$fec_mtu}
+${fec_sbuf:+FEC_SOCK_BUF=$fec_sbuf}
+FEC_KEY_FILE=$TRANS_KEY_FILE
+RAW_SERVER=$raw_srv
+RAW_LOCAL_PORT=$raw_lport
+RAW_FEC_LOCAL_PORT=$raw_fec_lport
+RAW_KEY_FILE=$TRANS_KEY_FILE
+EOF
+  sed -i '/^$/d' "$TRANS_CONF.tmp"
+  mv "$TRANS_CONF.tmp" "$TRANS_CONF"
+  chmod 600 "$TRANS_CONF"
+
+  if ip link show "$AWG_IF" >/dev/null 2>&1; then
+    dns=$(sed -n 's/^DNS=//p' "$ACTIVE_META" 2>/dev/null | head -1 | tr -d '\r ')
+    [ -n "$dns" ] || dns="10.0.0.1"
+    "$AWG_INIT" restart >/tmp/oc-awg-trans.log 2>&1 || true
+    ping -c 1 -W 3 "$dns" >/dev/null 2>&1 || true
+    i=0; hs=0
+    while [ "$i" -lt "$AWG_HANDSHAKE_WAIT_SEC" ]; do
+      hs=$(awg show "$AWG_IF" latest-handshakes 2>/dev/null | awk 'NF>=2 {print $2; exit}')
+      case "$hs" in ''|0|*[!0-9]*) ;; *) break ;; esac
+      ping -c 1 -W 2 "$dns" >/dev/null 2>&1 || true
+      sleep 1
+      i=$((i + 1))
+    done
+    case "${hs:-0}" in
+      ''|0|*[!0-9]*)
+        if [ -s "$bak_conf" ]; then cp "$bak_conf" "$TRANS_CONF" && chmod 600 "$TRANS_CONF"; else rm -f "$TRANS_CONF"; fi
+        if [ -s "$bak_key" ]; then cp "$bak_key" "$TRANS_KEY_FILE" && chmod 600 "$TRANS_KEY_FILE"; else rm -f "$TRANS_KEY_FILE"; fi
+        "$AWG_INIT" restart >/dev/null 2>&1 || true
+        rm -f "$bak_conf" "$bak_key"
+        json_err "切换到 ${req_mode} 后握手失败，已自动回滚到原传输层" "HANDSHAKE_FAILED" "verify" true true
+        exit 1
+        ;;
+    esac
+    if [ -f /tmp/oc-transport-failed ]; then
+      rm -f /tmp/oc-transport-failed
+      if [ -s "$bak_conf" ]; then cp "$bak_conf" "$TRANS_CONF" && chmod 600 "$TRANS_CONF"; else rm -f "$TRANS_CONF"; fi
+      if [ -s "$bak_key" ]; then cp "$bak_key" "$TRANS_KEY_FILE" && chmod 600 "$TRANS_KEY_FILE"; else rm -f "$TRANS_KEY_FILE"; fi
+      "$AWG_INIT" restart >/dev/null 2>&1 || true
+      rm -f "$bak_conf" "$bak_key"
+      json_err "传输层组件未能正常启动（未回落直连），已回滚到原传输层" "TRANSPORT_FAILED" "apply" true true
+      exit 1
+    fi
+  fi
+  rm -f "$bak_conf" "$bak_key"
+  cmd_transport_get
+}
+
 case "${1:-list}" in
   list) cmd_list ;;
   save) cmd_save ;;
   delete) cmd_delete "${2:-}" ;;
   select) cmd_select "${2:-}" ;;
+  transport_get) cmd_transport_get ;;
+  transport_set) cmd_transport_set "${2:-}" ;;
   *) json_err "unknown command: ${1:-}" "BAD_CMD"; exit 1 ;;
 esac

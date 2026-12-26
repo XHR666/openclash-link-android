@@ -2,8 +2,8 @@
 
 ## Verified in this round
 
-- Real subscription read in the app: 36 KB YAML, usage 8.22 GB / 200 GB,
-  expiry 2026-12-25, update button changes to “更新订阅”.
+- Subscription read in the app: YAML parsed, usage/expiry headers rendered,
+  update button changes to “更新订阅”.
 - TUN from the app: live 55-second countdown, `utun` created, `tun_up=true`.
 - Full diagnostics: HK exit, WebRTC/STUN CN leak detected, 11 IP reputation
   sources.

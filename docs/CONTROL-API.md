@@ -27,10 +27,11 @@ LAN-only HTTP/JSON control API exposed by the router companion at
 | Action | Method | Params / Body | Description |
 |---|---|---|---|
 | `status` | GET | — | Unified status (`api_version: 2`, active `mode`, `awg_up`, `openclash_up`, OpenClash settings, LeakGuard health fields). Works in all modes including Kernel AWG. |
-| `mode_get` | GET | — | Authoritative real-time state from `oc-mode-manager`: `mode` (`awg` / `hy2` / `airport` / `direct`), AWG handshake age & endpoint, OpenClash `Main-Select`/`VPS-Select`/`Airport-Select`, `dns_hijack_active`, `can_rollback`, embedded `leakguard` status. |
-| `mode_set` | GET/POST | `mode=awg\|hy2\|airport\|direct`, optional `run_mode=enhanced\|tun\|mixed`, optional `node=<name>` | Acquires lock, snapshots configs, spawns background switch worker with real read-back verification and automatic rollback on failure. Returns `task_id`. |
-| `mode_task` | GET | — | Polls current/last mode-switch task: `task_id`, `from`, `to`, `state` (`idle` / `running` / `succeeded` / `rolling_back` / `rolled_back` / `failed`), `stage`, `progress` (0–100), `message`, `error`, `rolled_back`. |
-| `mode_rollback` | GET/POST | — | Explicitly restores the pre-switch mode snapshot and verifies. |
+| `mode_get` | GET | — | Authoritative real-time state from `oc-mode-manager`: `companion_version`, `mode` (`awg` / `hy2` / `airport` / `direct`), AWG handshake age, endpoint & transport (`awg_transport`, `awg_fec_running`, `awg_udp2raw_running`), OpenClash `Main-Select`/`VPS-Select`/`Airport-Select`, `dns_hijack_active`, `can_rollback`, embedded `leakguard` status (including `dns_probe_ok`). |
+| `mode_set` | GET/POST | `mode=awg\|hy2\|airport\|direct`, optional `run_mode=enhanced\|tun\|mixed`, optional `node=<name>` | Acquires lock, snapshots configs, spawns background switch worker with real read-back verification. On verification failure, engages fail-closed disconnect (`leakguard switch_block`) and sets task state to `blocked_awaiting_rollback` awaiting user rollback confirmation. Returns `task_id`. |
+| `mode_task` | GET | — | Polls current/last mode-switch task: `task_id`, `from`, `to`, `state` (`idle` / `running` / `succeeded` / `blocked_awaiting_rollback` / `rolling_back` / `rolled_back` / `failed`), `stage`, `progress` (0–100), `message`, `error`, `rolled_back`. |
+| `mode_rollback` | GET/POST | — | Explicitly restores the pre-switch mode snapshot, clears temporary `switch_block` (preserving any pre-existing manual block), and verifies. |
+| `dns_hijack_on` | POST | `confirm=1` **(required)** | Installs `OCLink-LAN-DNS-Redirect` fw4 redirect rule for LAN TCP/UDP port 53 and reloads firewall. Rejected with `CONFIRM_REQUIRED` if `confirm=1` is absent. |
 
 ---
 
@@ -38,9 +39,9 @@ LAN-only HTTP/JSON control API exposed by the router companion at
 
 | Action | Method | Params | Description |
 |---|---|---|---|
-| `check` | GET | — | Runs one live health check (egress IP/country + DNS resolver + AWG handshake if in AWG mode) and returns fresh status. |
-| `lg_config_get` | GET | — | Reads `check_interval` (5–3600 s), `auto_check`, `auto_block` (default `false`), `dry_run`. |
-| `lg_config_set` | GET/POST | `check_interval=<5..3600>`, `auto_check=0\|1`, `auto_block=0\|1` | Updates `/etc/leakguard.conf` (persisted across ticks). |
+| `check` | GET | — | Runs one live health check (egress IP/country + DNS resolver + `dns_probe_ok` + AWG handshake if in AWG mode) and returns fresh status. |
+| `lg_config_get` | GET | — | Reads `check_interval` (5–3600 s), `auto_check`, `auto_block` (default `false`), `dry_run`, `grace_seconds` (0–3600 s), `allow_seconds` (30–86400 s). |
+| `lg_config_set` | GET/POST | `check_interval=<5..3600>`, `auto_check=0\|1`, `auto_block=0\|1`, `grace_seconds=<0..3600>`, `allow_seconds=<30..86400>` | Updates `/etc/leakguard.conf` and restarts the running `leakguard` daemon when interval/toggle changes so shortened intervals apply immediately. |
 | `block` | GET/POST | `confirm=1` **(required)** | Explicitly activates manual LAN forward drop (`nft` table `inet leakguard`). Rejected with `CONFIRM_REQUIRED` if `confirm=1` is absent. |
 | `allow` | GET/POST | — | Clears manual block and removes `inet leakguard` forward drop. |
 | `lg_get` / `lg_set` | GET | `allow_ips=...&block_ips=...` | Per-device allow/block IP lists + DHCP leases. |
@@ -55,6 +56,8 @@ LAN-only HTTP/JSON control API exposed by the router companion at
 | `awg_profile_save` | POST | JSON `{id, label, endpoint, public_key, private_key, address, dns, mtu, jc, jmin, jmax, s1..s4, h1..h4, keepalive}` | Creates/updates a Kernel AWG profile (`chmod 600`). |
 | `awg_profile_select` | GET/POST | `id=<id>` | Switches active Kernel AWG profile, restarts `awg-router`, verifies fresh handshake, rolls back automatically if handshake fails. |
 | `awg_profile_delete` | GET/POST | `id=<id>` | Deletes a non-active Kernel AWG profile. |
+| `awg_transport_get` | GET | — | Returns active AWG transport (`direct` / `fec` / `fec_faketcp`), binary availability (`fec_available`, `faketcp_available`), helper liveness (`fec_running`, `udp2raw_running`), configured endpoints/FEC params, and `has_key` (never returns shared key). |
+| `awg_transport_set` | POST | `mode=direct\|fec\|fec_faketcp`, optional JSON `{fec_server, raw_server, fec_mode, fec_param, fec_timeout, key}` | Persists `/etc/awg/transport.conf` & `/etc/awg/transport.key` (`0600`), restarts `awg-router`, verifies fresh handshake & helper liveness, and rolls back on failure. |
 | `oc-awg-watchdog` *(cron)* | CLI | `check\|status\|log` | Lightweight 1-minute cron watchdog for Kernel AWG mode: verifies upstream WAN is alive before intervening, requires 3 consecutive stale/unreachable failures, records pre-recovery conntrack/transfer packet-delta evidence to `/tmp/awg-watchdog/watchdog.log`, tries Stage 1 (`awg set <if> listen-port 0`), and falls back to Stage 2 (`/etc/init.d/awg-router restart`) with cooldown & backoff. |
 | `vps_get` / `vps_status` | GET | — | Reads OpenClash `vps-nodes.yaml` + `VPS-Select` state (gracefully parses YAML when in AWG mode). |
 | `vps_validate` | POST | YAML body | Validates provider YAML via `clash_meta -t` without touching router state. |
@@ -88,15 +91,15 @@ LAN-only HTTP/JSON control API exposed by the router companion at
 - `router_dns` — Upstream DNS servers, `noresolv`, `fw_dns_hijack` real fw4 verification, `filter_aaaa`, cache size.
 - `router_services` — Enabled & running states of key services.
 - `router_logs` — `logread -l <lines>` with optional `filter` (auto-redacts tokens/keys/passwords).
-- `router_processes` — Top processes (secrets redacted).
+- `router_processes` — Top processes (secrets and URL paths redacted).
 - `router_packages` — Installed package count & filtered list.
-- `router_backups` — Backups stored in `/mnt/data/backups/`.
+- `router_backups` — Backups stored in `/mnt/data/backups/` (persistent fallback: `/etc/oclink-backups/`).
 - `router_speedtest` — Bounded ICMP latency/loss probe (`target=<host>`).
-- `router_kernel_get` — Live snapshot of firewall offloading/FullCone/DNS hijack, sysctl TCP CC & conntrack, kernel AWG module/MTU/obfuscation params (no PrivateKey), Mihomo core version/switches/ports/geo files, and dnsmasq config.
+- `router_kernel_get` — Live snapshot of firewall offloading/FullCone/DNS hijack, sysctl TCP CC & conntrack, kernel AWG module/MTU/obfuscation params (no PrivateKey), Mihomo core version/switches/ports/geo files, and dnsmasq config (`filter_aaaa`, `rebind_protection`, `cachesize`, `min_cache_ttl`, `ednspacket_max`).
 
 ### Guarded Write Operations (require explicit `confirm`)
-- `router_kernel_set` (`confirm=1`, POST JSON) — Guarded updates for firewall offloading/FullCone/DNS hijack, sysctl TCP CC & `nf_conntrack_max` (persisted in `/etc/sysctl.d/99-oclink.conf`), live AWG MTU, OpenClash core switches, and dnsmasq; returns fresh read-back.
+- `router_kernel_set` (`confirm=1`, POST JSON) — Guarded updates for firewall offloading/FullCone/DNS hijack, sysctl TCP CC & `nf_conntrack_max` (persisted in `/etc/sysctl.d/99-oclink.conf`), live AWG MTU, OpenClash core switches, and dnsmasq (`filter_aaaa`, `rebind_protection`, `cachesize`, `min_cache_ttl`); returns fresh read-back.
 - `router_service_action` (`service`, `op`, `confirm=1`) — Strict allowlist (`awg-router`, `openclash`, `leakguard`, `dnsmasq`, `firewall`).
 - `router_wifi_set` (`confirm=1`, POST JSON `{section, enabled?, ssid?, password?}`) — Validates password ≥8 chars, uses `wifi reload` only (never `network restart`).
-- `router_backup_create` — Creates timestamped `chmod 600` backup in `/mnt/data/backups/` and returns MD5/size.
+- `router_backup_create` — Creates timestamped `chmod 600` backup in `/mnt/data/backups/` (or `/etc/oclink-backups/`) including `/etc/openclash/airports` and returns MD5/size.
 - `router_reboot` (`confirm=REBOOT`) — Schedules delayed reboot after returning confirmation JSON.

@@ -69,7 +69,9 @@ public class LinkService extends Service {
     private volatile double wsDown = -1;
     private volatile double wsUp = -1;
     private volatile long wsAt = 0;
+    private volatile long lastWsNotifyAt = 0;
     private volatile boolean checkingUi = false;
+    private final Object schedulerLock = new Object();
 
     private volatile String lastTitle = "OpenClash Link";
     private volatile String lastIpLine = "IP  —";
@@ -92,8 +94,15 @@ public class LinkService extends Service {
                 false,
                 false
         ));
-        scheduler = Executors.newSingleThreadScheduledExecutor();
-        scheduler.scheduleWithFixedDelay(this::safeTick, 0, 3, TimeUnit.SECONDS);
+    }
+
+    private void ensureSchedulerStarted() {
+        synchronized (schedulerLock) {
+            if (scheduler == null || scheduler.isShutdown()) {
+                scheduler = Executors.newSingleThreadScheduledExecutor();
+                scheduler.scheduleWithFixedDelay(this::safeTick, 0, 3, TimeUnit.SECONDS);
+            }
+        }
     }
 
     @Override
@@ -106,15 +115,23 @@ public class LinkService extends Service {
                 lastActions,
                 false
         ));
-        if (intent != null && ACTION_CHECK.equals(intent.getAction())) {
-            requestCheck();
-        } else if (intent != null && ACTION_PREVIEW.equals(intent.getAction())) {
+        boolean notifyOn = AppPrefs.INSTANCE.isNotifyEnabled(this);
+        if (intent != null && ACTION_PREVIEW.equals(intent.getAction())) {
             showAlertOverlay("测试悬浮提醒", "这是在其他应用上方显示的提醒预览。", true);
-            if (!AppPrefs.INSTANCE.isNotifyEnabled(this)) {
+            if (!notifyOn) {
+                if (android.os.Build.VERSION.SDK_INT >= 23 && !android.provider.Settings.canDrawOverlays(this)) {
+                    stopSelf();
+                }
                 return START_NOT_STICKY;
             }
+            ensureSchedulerStarted();
+            return START_STICKY;
         }
-        return AppPrefs.INSTANCE.isNotifyEnabled(this) ? START_STICKY : START_NOT_STICKY;
+        ensureSchedulerStarted();
+        if (intent != null && ACTION_CHECK.equals(intent.getAction())) {
+            requestCheck();
+        }
+        return notifyOn ? START_STICKY : START_NOT_STICKY;
     }
 
     private void safeTick() {
@@ -216,19 +233,27 @@ public class LinkService extends Service {
             if (dns.isEmpty() || "—".equals(dns)) {
                 dns = status.optString("dns_ip", "");
             }
-            if (!ip.isEmpty() && !"—".equals(ip)) {
+            boolean isAlertState = "LEAK".equalsIgnoreCase(state)
+                    || "MISMATCH".equalsIgnoreCase(state)
+                    || "SUSPECT".equalsIgnoreCase(state)
+                    || "NO_PROXY".equalsIgnoreCase(state)
+                    || "AWG_DOWN".equalsIgnoreCase(state)
+                    || status.optBoolean("mismatch", false);
+            if (!ip.isEmpty() && !"—".equals(ip) && !isAlertState && !blocked && !direct) {
                 lastGoodIp = ip;
                 lastGoodLoc = loc;
             }
-            if (!dns.isEmpty() && !"—".equals(dns)) {
+            if (!dns.isEmpty() && !"—".equals(dns) && !isAlertState && !blocked && !direct) {
                 lastGoodDns = dns;
             }
-            if ((ip.isEmpty() || "—".equals(ip)) && !lastGoodIp.isEmpty()) {
-                ip = lastGoodIp;
-                loc = lastGoodLoc;
-            }
-            if ((dns.isEmpty() || "—".equals(dns)) && !lastGoodDns.isEmpty()) {
-                dns = lastGoodDns;
+            if (!isAlertState && !blocked && !direct) {
+                if ((ip.isEmpty() || "—".equals(ip)) && !lastGoodIp.isEmpty()) {
+                    ip = lastGoodIp;
+                    loc = lastGoodLoc;
+                }
+                if ((dns.isEmpty() || "—".equals(dns)) && !lastGoodDns.isEmpty()) {
+                    dns = lastGoodDns;
+                }
             }
 
             double routerRx = status.optDouble("rx_bps", -1);
@@ -238,12 +263,6 @@ public class LinkService extends Service {
                 upRate = routerTx;
             }
 
-            boolean isAlertState = "LEAK".equalsIgnoreCase(state)
-                    || "MISMATCH".equalsIgnoreCase(state)
-                    || "SUSPECT".equalsIgnoreCase(state)
-                    || "NO_PROXY".equalsIgnoreCase(state)
-                    || "AWG_DOWN".equalsIgnoreCase(state)
-                    || status.optBoolean("mismatch", false);
             boolean hasEvidence = !ip.isEmpty() && !"—".equals(ip);
 
             // Evaluate critical states BEFORE !hasEvidence so AWG_DOWN/LEAK/BLOCKED are never hidden!
@@ -457,6 +476,10 @@ public class LinkService extends Service {
             AppLog.log("overlay", "addView failed: " + e);
             overlayWindow = null;
             overlayView = null;
+            overlayPreview = false;
+            if (preview && !AppPrefs.INSTANCE.isNotifyEnabled(this)) {
+                stopSelf();
+            }
         }
     }
 
@@ -514,10 +537,12 @@ public class LinkService extends Service {
             else if (base.startsWith("http://")) ws = "ws://" + base.substring("http://".length());
             else return;
             trafficKey = key;
-            Request request = new Request.Builder()
-                    .url(ws + "/traffic")
-                    .header("Authorization", "Bearer " + profile.controllerSecret)
-                    .build();
+            Request.Builder reqBuilder = new Request.Builder().url(ws + "/traffic");
+            String sec = profile.controllerSecret == null ? "" : profile.controllerSecret.trim();
+            if (!sec.isEmpty()) {
+                reqBuilder.header("Authorization", "Bearer " + sec);
+            }
+            Request request = reqBuilder.build();
             trafficSocket = wsClient.newWebSocket(request, new WebSocketListener() {
                 @Override
                 public void onMessage(WebSocket webSocket, String text) {
@@ -556,6 +581,9 @@ public class LinkService extends Service {
 
     private void publishLiveSpeed() {
         if (wsAt == 0) return;
+        long now = SystemClock.elapsedRealtime();
+        if (now - lastWsNotifyAt < 2500L) return;
+        lastWsNotifyAt = now;
         String speed = "下行 " + formatRate(Math.max(0, wsDown))
                 + "   上行 " + formatRate(Math.max(0, wsUp));
         lastSpeedLine = speed;

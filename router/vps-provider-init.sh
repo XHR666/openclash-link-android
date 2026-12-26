@@ -7,7 +7,10 @@
 # Main-Select, Airport-Select and all rules (including DeepSeek/DNS) are untouched.
 set -eu
 CFG=${VPS_CFG:-$(uci -q get openclash.config.config_path 2>/dev/null || true)}
-[ -n "${CFG:-}" ] || CFG=/etc/openclash/config/config.yaml
+if [ -z "${CFG:-}" ]; then
+  CFG=$(ls /etc/openclash/config/*.yaml 2>/dev/null | head -1 || true)
+  [ -n "${CFG:-}" ] || CFG=/etc/openclash/config/config.yaml
+fi
 CANON=${VPS_PROVIDER_CANON_FILE:-/etc/openclash/vps-nodes.yaml}
 RUNTIME=${VPS_PROVIDER_RUNTIME_FILE:-/etc/openclash/proxy_provider/vps-nodes.yaml}
 CORE=${CLASH_CORE:-/etc/openclash/core/clash_meta}
@@ -52,27 +55,40 @@ cp "$CFG" "$BAK"
 TMP=$(mktemp /tmp/vps-provider-init.XXXXXX)
 trap 'rm -f "$TMP"' EXIT INT TERM
 
-awk '
-BEGIN { added=0; invps=0; skip=0 }
-/^proxies:/ && !added {
+HAS_PP=0
+grep -q '^proxy-providers:[[:space:]]*$' "$CFG" && HAS_PP=1
+
+awk -v has_pp="$HAS_PP" -v canon="$CANON" '
+BEGIN { added=0; invps=0; skip=0; ind="" }
+/^proxy-providers:[[:space:]]*$/ && has_pp == 1 && !added {
+  print
+  print "  vps-provider:"
+  print "    type: file"
+  print "    path: " canon
+  added=1
+  next
+}
+/^proxies:[[:space:]]*$/ && has_pp == 0 && !added {
   print "proxy-providers:"
   print "  vps-provider:"
   print "    type: file"
-  print "    path: /etc/openclash/vps-nodes.yaml"
+  print "    path: " canon
   print ""
   added=1
 }
-/^- name: VPS-Select$/ {
+/^[[:space:]]*-[[:space:]]+name:[[:space:]]*["'"'"']?VPS-Select["'"'"']?[[:space:]]*$/ {
+  match($0, /^[[:space:]]*/)
+  ind = substr($0, 1, RLENGTH)
   print
-  print "  type: select"
-  print "  use:"
-  print "  - vps-provider"
+  print ind "  type: select"
+  print ind "  use:"
+  print ind "  - vps-provider"
   invps=1
   next
 }
-invps { if (/^- name:/) { invps=0; print } ; next }
-/^- name: VPS-待填写$/ { skip=1; next }
-skip { if (/^- name:/ || /^[^[:space:]]/) { skip=0; print } ; next }
+invps { if (/^[[:space:]]*-[[:space:]]+name:/ || /^[^[:space:]]/) { invps=0; print } ; next }
+/^[[:space:]]*-[[:space:]]+name:[[:space:]]*["'"'"']?VPS-待填写["'"'"']?[[:space:]]*$/ { skip=1; next }
+skip { if (/^[[:space:]]*-[[:space:]]+name:/ || /^[^[:space:]]/) { skip=0; print } ; next }
 { print }
 ' "$CFG" > "$TMP"
 
@@ -101,13 +117,13 @@ OC_RESTART=${OC_RESTART:-/etc/init.d/openclash}
 "$OC_RESTART" restart >/tmp/vps-provider-init-restart.log 2>&1 || true
 i=0
 while [ "$i" -lt 45 ]; do
-  if curl -s -m 3 -H "Authorization: Bearer $SECRET" "$API/configs" >/dev/null 2>&1; then break; fi
+  if curl -sf -m 3 ${SECRET:+-H "Authorization: Bearer $SECRET"} "$API/configs" >/dev/null 2>&1; then break; fi
   sleep 1
   i=$((i+1))
 done
-ALL=$(curl -s -m 5 -H "Authorization: Bearer $SECRET" "$API/proxies/VPS-Select" 2>/dev/null | jsonfilter -e '@.all' 2>/dev/null || true)
-if printf '%s' "$ALL" | grep -q 'VPS-待填写'; then
-  echo "VPS-Select verified: placeholder visible through provider"
+ALL=$(curl -sf -m 5 ${SECRET:+-H "Authorization: Bearer $SECRET"} "$API/proxies/VPS-Select" 2>/dev/null | jsonfilter -e '@.all' 2>/dev/null || true)
+if printf '%s' "$ALL" | grep -q '"'; then
+  echo "VPS-Select verified: provider nodes visible ($ALL)"
 else
   cp "$BAK" "$CFG"
   "$OC_RESTART" restart >/tmp/vps-provider-init-restart.log 2>&1 || true

@@ -164,6 +164,34 @@ class RouterApiV2Test {
     }
 
     @Test
+    fun parseAwgTransportStatusAndModeStatusTransportFields() {
+        val ms = RouterApiParsers.parseModeStatus(JSONObject("""
+            {"ok":true,"mode":"awg","awg_up":true,"awg_profile":"default-vps","awg_endpoint":"203.0.113.10:51820","awg_handshake_age":12,"awg_transport":"fec_faketcp","awg_fec_running":true,"awg_udp2raw_running":true,"leakguard":{"dns_probe_ok":false,"leak_state":"OK"}}
+        """.trimIndent()))
+        assertEquals(AwgTransport.FEC_FAKETCP, ms.awgTransport)
+        assertTrue(ms.awgFecRunning)
+        assertTrue(ms.awgUdp2rawRunning)
+        assertFalse(ms.leakguard.dnsProbeOk)
+
+        val ts = RouterApiParsers.parseAwgTransportStatus(JSONObject("""
+            {"ok":true,"transport":"fec","fec_available":true,"faketcp_available":true,"fec_running":true,"udp2raw_running":false,"fec_server":"203.0.113.10:4098","raw_server":"203.0.113.10:4099","fec_mode":0,"fec_param":"20:10","fec_timeout":8,"direct_endpoint":"203.0.113.10:51820","has_key":true}
+        """.trimIndent()))
+        assertEquals(AwgTransport.FEC, ts.transport)
+        assertTrue(ts.fecAvailable)
+        assertTrue(ts.faketcpAvailable)
+        assertTrue(ts.fecRunning)
+        assertFalse(ts.udp2rawRunning)
+        assertEquals("203.0.113.10:4098", ts.fecServer)
+        assertEquals("203.0.113.10:4099", ts.rawServer)
+        assertEquals(0, ts.fecMode)
+        assertEquals("20:10", ts.fecParam)
+        assertEquals(8, ts.fecTimeout)
+        assertEquals("203.0.113.10:51820", ts.directEndpoint)
+        assertTrue(ts.hasKey)
+        assertEquals(AwgTransport.DIRECT, AwgTransport.fromWire("unknown_mode"))
+    }
+
+    @Test
     fun clientSendsBearerHeaderNotQueryTokenAndConfirmOnBlock() {
         val seenAuth = AtomicReference("")
         val seenQuery = AtomicReference("")
@@ -269,5 +297,80 @@ class RouterApiV2Test {
             assertTrue("Kernel config writes MUST send confirm=1", seenQuery.get().contains("confirm=1"))
             assertFalse(saved.firewall.flowOffloading)
         }
+    }
+
+    @Test
+    fun dnsHijackOnAndLgGraceAllowTuningAndIpCidrValidation() {
+        val seenQueries = mutableListOf<String>()
+        MiniHttpStub { _, target, _ ->
+            val q = target.substringAfter('?', "")
+            seenQueries.add(q)
+            when {
+                q.contains("action=dns_hijack_on") ->
+                    if (q.contains("confirm=1")) """{"ok":true,"dns_hijack":true}"""
+                    else """{"ok":false,"error":"confirm required","code":"CONFIRM_REQUIRED"}"""
+                q.contains("action=lg_config_set") ->
+                    """{"ok":true,"check_interval":45,"auto_check":true,"auto_block":false,"grace_seconds":20,"allow_seconds":900}"""
+                else -> """{"ok":true}"""
+            }
+        }.use { server ->
+            val client = RouterApiClient("http://127.0.0.1:${server.port}/cgi-bin/oc", "TOK")
+            val dh = client.dnsHijackOnConfirmed()
+            assertTrue(dh.getBoolean("dns_hijack"))
+            assertTrue("dns_hijack_on MUST send confirm=1", seenQueries.last().contains("confirm=1"))
+
+            val cfg = client.lgConfigSet(checkInterval = 45, autoCheck = true, autoBlock = false, graceSeconds = 20, allowSeconds = 900)
+            assertEquals(45, cfg.checkInterval)
+            assertEquals(20, cfg.graceSeconds)
+            assertEquals(900, cfg.allowSeconds)
+            assertTrue(seenQueries.last().contains("grace_seconds=20"))
+            assertTrue(seenQueries.last().contains("allow_seconds=900"))
+        }
+
+        // Valid IPv4, IPv4 CIDR, IPv6, IPv6 CIDR
+        assertTrue(RouterApiParsers.isValidIpOrCidr("192.168.1.20"))
+        assertTrue(RouterApiParsers.isValidIpOrCidr("192.168.1.0/24"))
+        assertTrue(RouterApiParsers.isValidIpOrCidr("10.0.0.1/32"))
+        assertTrue(RouterApiParsers.isValidIpOrCidr("fd00::1"))
+        assertTrue(RouterApiParsers.isValidIpOrCidr("fd00::/64"))
+
+        // Invalid / malformed / injection inputs rejected
+        assertFalse(RouterApiParsers.isValidIpOrCidr(""))
+        assertFalse(RouterApiParsers.isValidIpOrCidr("999.1.1.1"))
+        assertFalse(RouterApiParsers.isValidIpOrCidr("192.168.1.1/33"))
+        assertFalse(RouterApiParsers.isValidIpOrCidr("192.168.1.1;rm -rf /"))
+        assertFalse(RouterApiParsers.isValidIpOrCidr("192.168.1.1,10.0.0.1"))
+        assertFalse(RouterApiParsers.isValidIpOrCidr("not-an-ip"))
+    }
+
+    @Test
+    fun parseAwgConfTextAndNormalizeIpv6RouterUrl() {
+        val conf = """
+            [Interface]
+            PrivateKey = DUMMY_PRIV_KEY
+            Address = 10.0.0.2/32, fd00::2/128
+            DNS = 10.0.0.1, 1.1.1.1
+            MTU = 1380
+            Jc = 6
+            S1 = 15
+            H1 = 111111
+            [Peer]
+            PublicKey = DUMMY_PUB_KEY
+            Endpoint = 203.0.113.10:51820 # test comment
+            PersistentKeepalive = 25
+        """.trimIndent()
+        val parsed = RouterApiParsers.parseAwgConfText(conf)
+        assertEquals("DUMMY_PRIV_KEY", parsed["privatekey"])
+        assertEquals("10.0.0.2/32", parsed["address"])
+        assertEquals("10.0.0.1", parsed["dns"])
+        assertEquals("1380", parsed["mtu"])
+        assertEquals("6", parsed["jc"])
+        assertEquals("203.0.113.10:51820", parsed["endpoint"])
+        assertEquals("25", parsed["persistentkeepalive"])
+
+        // Bare IPv6 with path must bracket only the host, never the path
+        assertEquals("http://[2001:db8::1]/cgi-bin/oc", RouterApiParsers.normalizeRouterUrl("2001:db8::1/cgi-bin/oc"))
+        assertEquals("http://[2001:db8::1]", RouterApiParsers.normalizeRouterUrl("2001:db8::1"))
+        assertEquals("http://192.168.1.1:8081/cgi-bin/oc", RouterApiParsers.normalizeRouterUrl("192.168.1.1:8081/cgi-bin/oc/"))
     }
 }

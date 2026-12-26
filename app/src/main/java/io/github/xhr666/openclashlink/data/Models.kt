@@ -19,6 +19,71 @@ enum class ProxyMode(val wire: String, val label: String, val subtitle: String) 
     }
 }
 
+enum class AwgTransport(val wire: String, val label: String, val shortLabel: String, val subtitle: String) {
+    DIRECT("direct", "直连", "直连", "原生 AWG 混淆 · 0 放大 · 省 CPU"),
+    FEC("fec", "FEC 抗丢包", "FEC", "UDPspeeder mode 0 (20:10) · 低耗快稳"),
+    FEC_FAKETCP("fec_faketcp", "FEC + 伪装 TCP", "FakeTCP", "UDPspeeder + udp2raw AES-128 · 抗 UDP 限速");
+
+    companion object {
+        fun fromWire(value: String?): AwgTransport =
+            entries.firstOrNull { it.wire.equals(value?.trim(), ignoreCase = true) } ?: DIRECT
+    }
+}
+
+@Immutable
+data class AwgTransportStatus(
+    val transport: AwgTransport = AwgTransport.DIRECT,
+    val fecAvailable: Boolean = false,
+    val faketcpAvailable: Boolean = false,
+    val fecRunning: Boolean = false,
+    val udp2rawRunning: Boolean = false,
+    val fecServer: String = "",
+    val rawServer: String = "",
+    val fecMode: Int = 0,
+    val fecParam: String = "20:10",
+    val fecTimeout: Int = 8,
+    val directEndpoint: String = "",
+    val hasKey: Boolean = false
+)
+
+enum class UpdateChannel(val key: String, val label: String) {
+    STABLE("stable", "正式 Release"),
+    PRE_RELEASE("prerelease", "Pre-release 预发布");
+
+    companion object {
+        fun fromKey(k: String?): UpdateChannel =
+            entries.firstOrNull { it.key.equals(k?.trim(), ignoreCase = true) } ?: STABLE
+    }
+}
+
+@Immutable
+data class AppReleaseInfo(
+    val tagName: String,
+    val name: String,
+    val body: String,
+    val preRelease: Boolean,
+    val publishedAt: String,
+    val htmlUrl: String,
+    val apkName: String,
+    val apkUrl: String,
+    val apkSize: Long,
+    val sha256Url: String = ""
+)
+
+@Immutable
+data class UpdateCheckState(
+    val checking: Boolean = false,
+    val downloading: Boolean = false,
+    val downloadProgress: Int = 0,
+    val currentVersion: String = "",
+    val latest: AppReleaseInfo? = null,
+    val hasUpdate: Boolean = false,
+    val message: String = "",
+    val error: String = "",
+    val sha256Verified: Boolean? = null,
+    val downloadedPath: String = ""
+)
+
 enum class AppStyle(val key: String, val label: String) {
     OPENCLASH("style_a", "OpenClash 简洁"),
     OPENWRT("style_b", "OpenWrt 全管理");
@@ -60,6 +125,7 @@ data class LeakGuardSnapshot(
     val egressCity: String = "",
     val dnsIp: String = "",
     val dnsGeo: String = "",
+    val dnsProbeOk: Boolean = true,
     val awgHandshakeAge: Int = -1,
     val mismatch: Boolean = false,
     val mismatchCount: Int = 0,
@@ -75,6 +141,9 @@ data class ModeStatus(
     val awgProfile: String = "",
     val awgEndpoint: String = "",
     val awgHandshakeAge: Int = -1,
+    val awgTransport: AwgTransport = AwgTransport.DIRECT,
+    val awgFecRunning: Boolean = false,
+    val awgUdp2rawRunning: Boolean = false,
     val openclashUp: Boolean = false,
     val leakguardUp: Boolean = false,
     val tunUp: Boolean = false,
@@ -86,6 +155,7 @@ data class ModeStatus(
     val dnsHijackActive: Boolean = false,
     val chinaIpRoute: String = "0",
     val canRollback: Boolean = false,
+    val companionVersion: String = "",
     val leakguard: LeakGuardSnapshot = LeakGuardSnapshot()
 )
 
@@ -94,7 +164,7 @@ data class ModeSwitchTask(
     val taskId: String = "",
     val from: String = "",
     val to: String = "",
-    val state: String = "idle", // idle | running | succeeded | rolling_back | rolled_back | failed
+    val state: String = "idle", // idle | running | succeeded | blocked_awaiting_rollback | rolling_back | rolled_back | failed
     val stage: String = "",
     val progress: Int = 0,
     val message: String = "",
@@ -102,7 +172,8 @@ data class ModeSwitchTask(
     val rolledBack: Boolean = false
 ) {
     val isRunning: Boolean get() = state == "running" || state == "rolling_back"
-    val isDone: Boolean get() = state == "succeeded" || state == "rolled_back" || state == "failed"
+    val awaitingRollback: Boolean get() = state == "blocked_awaiting_rollback"
+    val isDone: Boolean get() = state == "succeeded" || state == "blocked_awaiting_rollback" || state == "rolled_back" || state == "failed"
 }
 
 @Immutable

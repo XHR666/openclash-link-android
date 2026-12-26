@@ -85,6 +85,9 @@ class MainActivity : ComponentActivity() {
             if (state.activeProfile != null) {
                 state.refreshAll(initial = true)
             }
+            if (state.updateAutoCheck) {
+                state.checkForUpdate(silent = true)
+            }
             ensurePersistentServiceIfAuthorized()
         }
 
@@ -185,7 +188,8 @@ private fun OpenClashLinkRoot(state: AppStateHolder) {
             ModeSwitchProgressDialog(
                 task = task,
                 onClose = { state.activeModeTask = null },
-                onManualRollback = { state.manualModeRollback() }
+                onManualRollback = { state.manualModeRollback() },
+                onKeepBlocked = { state.keepDisconnectedAfterSwitchFail() }
             )
         }
     }
@@ -203,6 +207,14 @@ private fun OpenClashLinkRoot(state: AppStateHolder) {
                 state.confirmManualBlock()
             }
         )
+    }
+
+    if (state.showGuardListDialog) {
+        GuardListEditorDialog(state = state, onDismiss = { state.showGuardListDialog = false })
+    }
+
+    if (state.showAclDialog) {
+        AclEditorDialog(state = state, onDismiss = { state.showAclDialog = false })
     }
 }
 
@@ -240,6 +252,9 @@ private fun DualStyleWorkspace(state: AppStateHolder) {
     }
     LaunchedEffect(pagerB.currentPage) {
         if (state.styleBTab != pagerB.currentPage) state.styleBTab = pagerB.currentPage
+        if (state.currentStyle == AppStyle.OPENWRT) {
+            state.ensureOpenWrtTabLoaded(pagerB.currentPage)
+        }
     }
     LaunchedEffect(state.styleATab) {
         if (pagerA.currentPage != state.styleATab) {

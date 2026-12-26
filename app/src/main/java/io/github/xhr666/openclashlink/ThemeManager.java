@@ -31,7 +31,7 @@ public final class ThemeManager {
 
     public static void apply(Context context) {
         // Theme is applied deterministically in attachBaseContext. Do not use
-        // UiModeManager here: several OEM builds invert or delay it.
+        // UiModeManager here: several OEM Android builds invert or delay it.
     }
 
     public static Context wrap(Context base) {

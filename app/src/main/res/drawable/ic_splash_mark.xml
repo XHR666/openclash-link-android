@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Transparent outer canvas so Android 12+ splash mask never draws a black square -->
+    <path
+        android:fillColor="#2563EB"
+        android:fillAlpha="0.16"
+        android:pathData="M54,24a30,30 0,1 0,0 60a30,30 0,1 0,0 -60z" />
+    <path
+        android:strokeColor="#2563EB"
+        android:strokeWidth="5.5"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000"
+        android:pathData="M54,29a25,25 0,1 0,22 13" />
+    <path
+        android:fillColor="#10B981"
+        android:pathData="M54,42a12,12 0,1 0,0 24a12,12 0,1 0,0 -24z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,49a5,5 0,1 0,0 10a5,5 0,1 0,0 -10z" />
+</vector>

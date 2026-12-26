@@ -18,7 +18,7 @@
 
 ## Known limitations
 
-- WebRTC/IP purity checks are validated on the Android test device, not every phone.
+- WebRTC/IP purity checks are validated on an Android test device, not every phone.
 - TUN is experimental; first switch restarts OpenClash and briefly interrupts
   the LAN. Watch for the countdown and automatic rollback.
 
@@ -27,4 +27,4 @@
 - Signed APK; build and unit tests pass.
 - TUN via App: utun + tun.enable true.
 - Full detection: HK exit, WebRTC/STUN leak CN detected.
-- Light settings/menu and sticky headers on Android test device.
+- Light settings/menu and sticky headers on Android device.

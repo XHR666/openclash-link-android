@@ -26,7 +26,7 @@ recovery path available when trying TUN.
 - Signed APK; build and unit tests pass.
 - TUN backend: `utun` created, `tun.enable=true`, gVisor stack, then restored.
 - Real subscription: 41 KB YAML, usage headers, upload/recovery verified.
-- Three-page UI and swipe on Android test device; direct page and theme checked.
+- Three-page UI and swipe on Android device; direct page and theme checked.
 
 ## Known limitations
 

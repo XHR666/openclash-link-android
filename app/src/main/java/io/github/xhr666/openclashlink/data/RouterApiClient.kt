@@ -91,16 +91,28 @@ class RouterApiClient(
 
     fun modeRollback(): JSONObject = request("POST", "mode_rollback", body = "", readTimeoutMs = 60_000)
 
+    /** Requires explicit user confirmation (`confirm=1`). */
+    fun dnsHijackOnConfirmed(): JSONObject =
+        request("POST", "dns_hijack_on", params = mapOf("confirm" to "1"), body = "")
+
     // ---- LeakGuard (Read-only default, Manual 2-step block, Configurable interval) ----
 
     fun checkNow(): LeakGuardSnapshot = RouterApiParsers.parseLeakGuard(request("GET", "check", readTimeoutMs = 30_000))
     fun lgConfigGet(): LeakGuardConfig = RouterApiParsers.parseLeakGuardConfig(request("GET", "lg_config_get"))
 
-    fun lgConfigSet(checkInterval: Int? = null, autoCheck: Boolean? = null, autoBlock: Boolean? = null): LeakGuardConfig {
+    fun lgConfigSet(
+        checkInterval: Int? = null,
+        autoCheck: Boolean? = null,
+        autoBlock: Boolean? = null,
+        graceSeconds: Int? = null,
+        allowSeconds: Int? = null
+    ): LeakGuardConfig {
         val p = linkedMapOf<String, String>()
         if (checkInterval != null) p["check_interval"] = checkInterval.toString()
         if (autoCheck != null) p["auto_check"] = if (autoCheck) "1" else "0"
         if (autoBlock != null) p["auto_block"] = if (autoBlock) "1" else "0"
+        if (graceSeconds != null) p["grace_seconds"] = graceSeconds.toString()
+        if (allowSeconds != null) p["allow_seconds"] = allowSeconds.toString()
         return RouterApiParsers.parseLeakGuardConfig(request("POST", "lg_config_set", params = p, body = ""))
     }
 
@@ -129,6 +141,20 @@ class RouterApiClient(
 
     fun awgProfileDelete(id: String): JSONObject =
         request("POST", "awg_profile_delete", params = mapOf("id" to id), body = "")
+
+    fun awgTransportGet(): AwgTransportStatus =
+        RouterApiParsers.parseAwgTransportStatus(request("GET", "awg_transport_get"))
+
+    fun awgTransportSet(mode: AwgTransport, payload: JSONObject? = null): AwgTransportStatus =
+        RouterApiParsers.parseAwgTransportStatus(
+            request(
+                "POST",
+                "awg_transport_set",
+                params = mapOf("mode" to mode.wire),
+                body = payload?.toString() ?: "",
+                readTimeoutMs = 45_000
+            )
+        )
 
     // ---- OpenClash VPS Provider ----
 

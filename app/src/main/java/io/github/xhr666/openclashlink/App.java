@@ -15,7 +15,7 @@ import java.util.Locale;
 
 public class App extends Application {
     private static final String TAG = "OpenClashLink";
-    private static int resumed = 0;
+    private static volatile int resumed = 0;
 
     public static boolean isForeground() {
         return resumed > 0;
@@ -29,7 +29,9 @@ public class App extends Application {
         AnrWatchdog.start();
         registerActivityLifecycleCallbacks(new ActivityLifecycleCallbacks() {
             @Override public void onActivityCreated(Activity a, Bundle b) {
-                a.getWindow().getDecorView().post(() -> ThemeManager.applySystemBars(a));
+                if (!(a instanceof MainActivity)) {
+                    a.getWindow().getDecorView().post(() -> ThemeManager.applySystemBars(a));
+                }
             }
             @Override public void onActivityStarted(Activity a) {}
             @Override public void onActivityResumed(Activity a) { resumed++; }

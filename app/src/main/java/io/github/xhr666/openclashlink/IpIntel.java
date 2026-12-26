@@ -122,14 +122,38 @@ public final class IpIntel {
         }
     }
 
+    public static boolean isTorExit(String listText, String ip) {
+        if (listText == null || ip == null || ip.trim().isEmpty()) return false;
+        String target = ip.trim();
+        for (String line : listText.split("\\r?\\n")) {
+            if (target.equals(line.trim())) return true;
+        }
+        return false;
+    }
+
+    public static String buildDnsblQuery(String zone, String ip) {
+        if (zone == null || ip == null) return null;
+        String trimmed = ip.trim();
+        if (trimmed.contains(":")) return null;
+        String[] p = trimmed.split("\\.");
+        if (p.length != 4) return null;
+        for (String octet : p) {
+            if (octet.isEmpty() || octet.length() > 3) return null;
+            for (int i = 0; i < octet.length(); i++) {
+                char ch = octet.charAt(i);
+                if (ch < '0' || ch > '9') return null;
+            }
+            int v = Integer.parseInt(octet);
+            if (v < 0 || v > 255) return null;
+        }
+        return p[3] + "." + p[2] + "." + p[1] + "." + p[0] + "." + zone;
+    }
+
     private static Source tor(String ip) {
         long t = System.currentTimeMillis();
         try {
             String list = getText("https://check.torproject.org/torbulkexitlist");
-            boolean hit = false;
-            for (String line : list.split("\\n")) {
-                if (ip.equals(line.trim())) { hit = true; break; }
-            }
+            boolean hit = isTorExit(list, ip);
             return new Source("Tor exits", hit ? "Tor 出口" : "未检出",
                     hit ? "当前 IP 在 Tor 出口列表" : "不在 Tor 批量出口列表",
                     System.currentTimeMillis() - t, hit);
@@ -157,8 +181,10 @@ public final class IpIntel {
     private static Source dnsbl(String name, String zone, String ip) {
         long t = System.currentTimeMillis();
         try {
-            String[] p = ip.split("\\.");
-            String query = p[3] + "." + p[2] + "." + p[1] + "." + p[0] + "." + zone;
+            String query = buildDnsblQuery(zone, ip);
+            if (query == null) {
+                return new Source(name, "跳过", "仅支持 IPv4", System.currentTimeMillis() - t, false);
+            }
             JSONObject o = getJson("https://dns.google/resolve?name=" + URLEncoder.encode(query, "UTF-8") + "&type=A");
             int status = o.optInt("Status", -1);
             JSONArray ans = o.optJSONArray("Answer");
@@ -193,7 +219,10 @@ public final class IpIntel {
         StringBuilder sb = new StringBuilder();
         try (BufferedReader r = new BufferedReader(new InputStreamReader(c.getInputStream(), StandardCharsets.UTF_8))) {
             String line;
-            while ((line = r.readLine()) != null) sb.append(line);
+            while ((line = r.readLine()) != null) {
+                if (sb.length() > 0) sb.append('\n');
+                sb.append(line);
+            }
         }
         return sb.toString();
     }

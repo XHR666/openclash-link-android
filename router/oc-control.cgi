@@ -24,14 +24,9 @@ API=${CLASH_API:-http://127.0.0.1:9090}
 LIB_DIR=${OCLINK_LIB_DIR:-/usr/lib/oclink}
 [ -f "$LIB_DIR/oc-json.sh" ] && . "$LIB_DIR/oc-json.sh"
 [ -f "$(dirname "$0")/oc-json.sh" ] && . "$(dirname "$0")/oc-json.sh"
-[ -f "$LIB_DIR/oc-openwrt.sh" ] && . "$LIB_DIR/oc-openwrt.sh"
-[ -f "$(dirname "$0")/oc-openwrt.sh" ] && . "$(dirname "$0")/oc-openwrt.sh"
 
 echo 'Content-Type: application/json; charset=utf-8'
 echo 'Cache-Control: no-store'
-echo 'Access-Control-Allow-Origin: *'
-echo 'Access-Control-Allow-Headers: Content-Type, X-OC-Token, Authorization'
-echo 'Access-Control-Allow-Methods: GET, POST, OPTIONS'
 echo
 
 if [ "${REQUEST_METHOD:-GET}" = "OPTIONS" ]; then
@@ -52,7 +47,10 @@ urldecode() {
       gsub(/\+/, " ", s)
       out = ""
       while (match(s, /%[0-9A-Fa-f][0-9A-Fa-f]/)) {
-        out = out substr(s, 1, RSTART - 1) hex[toupper(substr(s, RSTART + 1, 2))]
+        hx = toupper(substr(s, RSTART + 1, 2))
+        if (hx == "00" || hx == "0A" || hx == "0D") ch = ""
+        else ch = hex[hx]
+        out = out substr(s, 1, RSTART - 1) ch
         s = substr(s, RSTART + 3)
       }
       printf "%s%s", out, s
@@ -66,7 +64,7 @@ req_token=""
 if [ -n "${HTTP_X_OC_TOKEN:-}" ]; then
   req_token=$(printf '%s' "$HTTP_X_OC_TOKEN" | tr -d '\r\n ')
 elif [ -n "${HTTP_AUTHORIZATION:-}" ]; then
-  req_token=$(printf '%s' "$HTTP_AUTHORIZATION" | sed -n 's/^[Bb]earer[[:space:]]\+//p' | tr -d '\r\n ')
+  req_token=$(printf '%s' "$HTTP_AUTHORIZATION" | sed -n 's/^[Bb]earer[[:space:]]\{1,\}//p' | tr -d '\r\n ')
 fi
 [ -n "$req_token" ] || req_token=$(q t)
 
@@ -83,7 +81,11 @@ uci_get() { uci -q get "$1" 2>/dev/null || true; }
 vps_cfg() {
   local c
   c=$(uci_get openclash.config.config_path)
-  if [ -n "$c" ] && [ -f "$c" ]; then printf '%s' "$c"; else printf '%s' "$OC_CFG_FALLBACK"; fi
+  if [ -n "$c" ] && [ -f "$c" ]; then printf '%s' "$c"; return; fi
+  if [ -f "$OC_CFG_FALLBACK" ]; then printf '%s' "$OC_CFG_FALLBACK"; return; fi
+  c=$(ls /etc/openclash/config/*.yaml 2>/dev/null | head -1 || true)
+  [ -n "$c" ] && { printf '%s' "$c"; return; }
+  printf '%s' "$OC_CFG_FALLBACK"
 }
 SECRET=$(uci_get openclash.config.dashboard_password)
 [ -n "$SECRET" ] || SECRET=$(sed -n 's/^secret:[[:space:]]*//p' "$(vps_cfg)" 2>/dev/null | head -1 | tr -d "\"'\r ")
@@ -207,21 +209,30 @@ vps_placeholder_flag() {
 }
 
 leak_status_fields() {
-  local state blocked recoverable ip loc dns_ip dns_geo rx tx mode auto_blk auto_chk chk_int manual_blk hs_age mismatch dry_run
+  local state blocked recoverable ip loc dns_ip dns_geo dns_ok rx tx mode auto_blk auto_chk chk_int manual_blk hs_age mismatch dry_run
   state=$(jget '@.leak_state'); blocked=$(jget '@.blocked'); recoverable=$(jget '@.recoverable')
   ip=$(jget '@.egress_ip'); loc=$(jget '@.egress_loc'); dns_ip=$(jget '@.dns_ip'); dns_geo=$(jget '@.dns_geo')
+  dns_ok=$(jget '@.dns_probe_ok')
   rx=$(jget '@.rx_bps'); tx=$(jget '@.tx_bps'); mode=$(jget '@.mode')
   auto_blk=$(jget '@.auto_block'); auto_chk=$(jget '@.auto_check'); chk_int=$(jget '@.check_interval')
   manual_blk=$(jget '@.manual_block'); hs_age=$(jget '@.awg_handshake_age')
   mismatch=$(jget '@.mismatch'); dry_run=$(jget '@.dry_run')
   [ -n "$state" ] || state="UNKNOWN"
-  printf '"leak_state":%s,"blocked":%s,"manual_block":%s,"recoverable":%s,"auto_block":%s,"auto_check":%s,"check_interval":%s,"dry_run":%s,"mismatch":%s,"egress_ip":%s,"egress_loc":%s,"dns_ip":%s,"dns_geo":%s,"rx_bps":%s,"tx_bps":%s,"awg_handshake_age":%s,"lg_mode":%s' \
+  printf '"leak_state":%s,"blocked":%s,"manual_block":%s,"recoverable":%s,"auto_block":%s,"auto_check":%s,"check_interval":%s,"dry_run":%s,"mismatch":%s,"egress_ip":%s,"egress_loc":%s,"dns_ip":%s,"dns_geo":%s,"dns_probe_ok":%s,"rx_bps":%s,"tx_bps":%s,"awg_handshake_age":%s,"lg_mode":%s' \
     "$(json_str "$state")" "$(json_bool "$blocked")" "$(json_bool "$manual_blk")" "$(json_bool "$recoverable")" \
     "$(json_bool "$auto_blk")" "$(json_bool "${auto_chk:-1}")" "$(json_int "$chk_int" 30)" \
     "$(json_bool "$dry_run")" "$(json_bool "$mismatch")" \
-    "$(json_str "$ip")" "$(json_str "$loc")" "$(json_str "$dns_ip")" "$(json_str "$dns_geo")" \
+    "$(json_str "$ip")" "$(json_str "$loc")" "$(json_str "$dns_ip")" "$(json_str "$dns_geo")" "$(json_bool "$dns_ok")" \
     "$(json_int "$rx" 0)" "$(json_int "$tx" 0)" "$(json_int "$hs_age" -1)" "$(json_str "$mode")"
 }
+
+# Lazy-load 700-line Style B OpenWrt module ONLY for router_* actions (keeps 4s mode_get/status polls ultra-light)
+case "$action" in
+  router_*)
+    [ -f "$LIB_DIR/oc-openwrt.sh" ] && . "$LIB_DIR/oc-openwrt.sh"
+    [ -f "$(dirname "$0")/oc-openwrt.sh" ] && . "$(dirname "$0")/oc-openwrt.sh"
+    ;;
+esac
 
 case "$action" in
   # ---- Unified Status & Mode Management ----
@@ -254,7 +265,7 @@ case "$action" in
     elif [ "$active_mode" = "awg" ]; then
       pm=awg; cm=awg
     fi
-    printf '{"ok":true,"api_version":2,"mode":%s,"awg_up":%s,"openclash_up":%s,"proxy_mode":%s,"core_mode":%s,"en_mode":%s,"operation_mode":%s,"china_ip_route":%s,"sniffer":%s,"dns_proxy":%s,"stream":%s,"tun_up":%s,"direct":%s,%s}\n' \
+    printf '{"ok":true,"api_version":2,"companion_version":"3.0.0","mode":%s,"awg_up":%s,"openclash_up":%s,"proxy_mode":%s,"core_mode":%s,"en_mode":%s,"operation_mode":%s,"china_ip_route":%s,"sniffer":%s,"dns_proxy":%s,"stream":%s,"tun_up":%s,"direct":%s,%s}\n' \
       "$(json_str "$active_mode")" "$awg_up" "$oc_up" "$(json_str "$pm")" "$(json_str "$cm")" \
       "$(json_str "$em")" "$(json_str "$om")" "$(json_str "$cn")" "$(json_str "$sn")" \
       "$(json_str "$dns")" "$(json_str "$st")" "$tun_up" "$direct" "$(leak_status_fields)"
@@ -274,6 +285,14 @@ case "$action" in
   mode_rollback)
     "$MODE_MGR" rollback
     ;;
+  dns_hijack_on)
+    confirm=$(q confirm)
+    case "$confirm" in
+      1|true) ;;
+      *) json_err "开启 DNS 53 强制劫持需要确认 (confirm=1)" "CONFIRM_REQUIRED" "dns_hijack" false false; exit 0 ;;
+    esac
+    "$MODE_MGR" dns_hijack_on
+    ;;
 
   # ---- LeakGuard Read-only Health, Settings, Manual Block ----
   check)
@@ -288,7 +307,7 @@ case "$action" in
     printf '{"ok":true,"action":"allow","blocked":false}\n'
     ;;
   block)
-    # By default: blocking ALWAYS requires explicit 2-step confirmation (confirm=1)
+    # Blocking always requires explicit 2-step confirmation (confirm=1)
     confirm=$(q confirm)
     if [ "$confirm" != "1" ] && [ "$confirm" != "true" ]; then
       json_err "手动阻断需要二次确认 (confirm=1)" "CONFIRM_REQUIRED" "block" false false
@@ -308,10 +327,24 @@ case "$action" in
     ci=$(q check_interval)
     ac=$(q auto_check)
     ab=$(q auto_block)
+    gs=$(q grace_seconds)
+    as=$(q allow_seconds)
     if [ -n "$ci" ]; then
       case "$ci" in ''|*[!0-9]*) json_err "检测间隔必须为 5-3600 秒的整数" "BAD_INTERVAL"; exit 0;; esac
       if [ "$ci" -lt 5 ] || [ "$ci" -gt 3600 ]; then
         json_err "检测间隔必须在 5-3600 秒之间" "BAD_INTERVAL"; exit 0
+      fi
+    fi
+    if [ -n "$gs" ]; then
+      case "$gs" in ''|*[!0-9]*) json_err "宽限时间必须为 0-3600 秒的整数" "BAD_GRACE"; exit 0;; esac
+      if [ "$gs" -gt 3600 ]; then
+        json_err "宽限时间必须在 0-3600 秒之间" "BAD_GRACE"; exit 0
+      fi
+    fi
+    if [ -n "$as" ]; then
+      case "$as" in ''|*[!0-9]*) json_err "解除阻断放行时长必须为 30-86400 秒的整数" "BAD_ALLOW"; exit 0;; esac
+      if [ "$as" -lt 30 ] || [ "$as" -gt 86400 ]; then
+        json_err "解除阻断放行时长必须在 30-86400 秒之间" "BAD_ALLOW"; exit 0
       fi
     fi
     [ -f "$LEAK_CONF" ] || : > "$LEAK_CONF"
@@ -321,6 +354,8 @@ case "$action" in
       ' "$LEAK_CONF" > "$LEAK_CONF.tmp" && mv "$LEAK_CONF.tmp" "$LEAK_CONF" && chmod 600 "$LEAK_CONF"
     }
     [ -n "$ci" ] && set_kv CHECK_INTERVAL "$ci"
+    [ -n "$gs" ] && set_kv GRACE_SECONDS "$gs"
+    [ -n "$as" ] && set_kv ALLOW_SECONDS "$as"
     if [ -n "$ac" ]; then
       case "$ac" in 1|true) set_kv AUTO_CHECK 1 ;; 0|false) set_kv AUTO_CHECK 0 ;; esac
     fi
@@ -328,8 +363,16 @@ case "$action" in
       case "$ab" in 1|true) set_kv AUTO_BLOCK 1 ;; 0|false) set_kv AUTO_BLOCK 0 ;; esac
     fi
     . "$LEAK_CONF"
-    printf '{"ok":true,"check_interval":%s,"auto_check":%s,"auto_block":%s}\n' \
-      "$(json_int "${CHECK_INTERVAL:-30}" 30)" "$(json_bool "${AUTO_CHECK:-1}")" "$(json_bool "${AUTO_BLOCK:-0}")"
+    # Restart LeakGuard daemon if running so a shortened CHECK_INTERVAL takes effect immediately
+    if [ -n "$ci" ] || [ -n "$ac" ]; then
+      if [ -f /tmp/leakguard/pid ] && kill -0 "$(cat /tmp/leakguard/pid 2>/dev/null)" 2>/dev/null; then
+        "$LEAKGUARD_BIN" stop >/dev/null 2>&1 || true
+        "$LEAKGUARD_BIN" start >/dev/null 2>&1 || true
+      fi
+    fi
+    printf '{"ok":true,"check_interval":%s,"auto_check":%s,"auto_block":%s,"grace_seconds":%s,"allow_seconds":%s}\n' \
+      "$(json_int "${CHECK_INTERVAL:-30}" 30)" "$(json_bool "${AUTO_CHECK:-1}")" "$(json_bool "${AUTO_BLOCK:-0}")" \
+      "$(json_int "${GRACE_SECONDS:-30}" 30)" "$(json_int "${ALLOW_SECONDS:-600}" 600)"
     ;;
   lg_get)
     printf '{"ok":true,"allow_ips":['
@@ -387,6 +430,21 @@ case "$action" in
     ;;
   awg_profile_select)
     "$AWG_MGR" select "$(q id)"
+    ;;
+  awg_transport_get)
+    "$AWG_MGR" transport_get
+    ;;
+  awg_transport_set)
+    body=""
+    if [ "${CONTENT_LENGTH:-0}" -gt 0 ] 2>/dev/null; then
+      body=$(read_body_to_file 16384) || { json_err "请求体过大" "BAD_BODY"; exit 0; }
+    fi
+    if [ -n "$body" ]; then
+      "$AWG_MGR" transport_set "$(q mode)" < "$body"
+      rm -f "$body"
+    else
+      "$AWG_MGR" transport_set "$(q mode)" </dev/null
+    fi
     ;;
 
   # ---- Multi-Source Airport Subscription Management ----

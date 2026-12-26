@@ -1,8 +1,7 @@
 # Test plan and verification status
 
-Status: implementation complete for the MVP; **device/router tests are not
-run yet**. The explicitly requires a confirmation step before any live
-test.
+Status: implementation complete for the MVP; **device/router tests require
+manual confirmation** before running against a live router.
 
 ## Unit / build checks (run)
 
@@ -67,7 +66,7 @@ nftables.
 - Router daemon stopped → app must not claim LeakGuard is active.
 
 
-## Executed on 2026-12-05 (Android test device, wireless ADB)
+## Executed on 2026-12-05 (Android device, wireless ADB)
 
 Passed:
 - Installed signed 1.2.7; launch screen and status-bar/cutout padding visible.
@@ -182,5 +181,33 @@ Results:
 
 - Physical Android phone/tablet ADB install and touch/visual UI verification (no ADB device
   attached during this session).
-- Release APK signing & GitHub publication (withheld pending explicit user approval).
+- Release APK signing & GitHub publication (deferred to manual release workflow).
 - Full router cold-reboot persistence test of `awg-router`, `uhttpd.oclink`, and `leakguard`.
+
+## 2026-12-26 — v3.0.0 (Official Release Gate Verification)
+
+### Automated Unit, Lint, Hygiene & R1/R2 Mutation Verification (Executed)
+
+Commands:
+
+```sh
+python3 scripts/check_hygiene.py
+sh router/test_leakguard.sh
+sh router/test_router_suite.sh
+./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease --no-daemon --max-workers=2
+python3 scripts/test_android_mutations.py
+```
+
+Results:
+
+- Repository hygiene, shell syntax & API contract (`scripts/check_hygiene.py`): **155 files scanned, 0 violations**; **19 shell scripts `sh -n` PASS**; **API contract `CGI=58, RouterApiClient=54, Combined=55, Missing=[], ConfirmGaps=[]`**.
+- Router LeakGuard v2 offline suite (`router/test_leakguard.sh`): **8/8 PASS** + **2/2 isolated R1/R2 mutations** (`LM1_AUTO_BLOCK_WHEN_RO`, `LM2_ALLOW_IPS_SKIP_PPPOE` — both `MUTANT-RED-OK`).
+- Router Control/Mode/Transport/Security suite (`router/test_router_suite.sh`): **15/15 PASS** + **13/13 isolated R1/R2 mutations** (`M1`–`M13`, including `M13_DROP_FEC_TUNING_PRESERVE` — all `MUTANT-RED-OK`, `expected == actual`).
+- Android unit tests (`:app:testDebugUnitTest`): **53/53 PASS** (`0 failures`, `0 errors`) across 9 test suites (`ActionFeedbackTest` 9, `AppUpdaterTest` 5, `IpIntelTest` 2, `IpLeakClientTest` 13, `LogAndWatchdogTest` 2, `NodeFilterTest` 3, `NodeSwitchVerifierTest` 4, `RouterApiV2Test` 10, `VpsYamlTest` 5).
+- Android Lint & Build: `:app:lintDebug`, `:app:lintVitalRelease`, `:app:assembleDebug`, and signed `:app:assembleRelease` (`versionCode=40`, `versionName="3.0.0"`) all succeeded; APK certificate verified with `apksigner verify --print-certs`.
+- Android R1/R2 mutations (`scripts/test_android_mutations.py`): **6/6 `MUTANT-RED-OK`** (`M1`–`M6`, asserting non-zero Gradle exit code and exact expected failure set).
+
+### Remaining Unverified Items (Honest Boundary)
+
+- Direct ADB install & on-device UI touch/animation verification of the `v3.0.0` release APK (no ADB device connected during release packaging).
+- Full router cold-reboot persistence test across power cycle.

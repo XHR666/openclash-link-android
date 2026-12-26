@@ -37,6 +37,8 @@ import androidx.core.content.ContextCompat
 import io.github.xhr666.openclashlink.AppLog
 import io.github.xhr666.openclashlink.LinkService
 import io.github.xhr666.openclashlink.data.AppStyle
+import io.github.xhr666.openclashlink.data.AppUpdater
+import io.github.xhr666.openclashlink.data.UpdateChannel
 import io.github.xhr666.openclashlink.state.AppStateHolder
 import io.github.xhr666.openclashlink.ui.components.*
 import io.github.xhr666.openclashlink.ui.theme.*
@@ -57,6 +59,8 @@ fun SettingsScreen(state: AppStateHolder) {
 
     var intervalDraft by remember(state.lgConfig.checkInterval) { mutableStateOf(state.lgConfig.checkInterval.toString()) }
     var autoCheckDraft by remember(state.lgConfig.autoCheck) { mutableStateOf(state.lgConfig.autoCheck) }
+    var allowSecDraft by remember(state.lgConfig.allowSeconds) { mutableStateOf(state.lgConfig.allowSeconds.toString()) }
+    var graceSecDraft by remember(state.lgConfig.graceSeconds) { mutableStateOf(state.lgConfig.graceSeconds.toString()) }
     var logDialogType by remember { mutableStateOf<String?>(null) }
     var logDialogContent by remember { mutableStateOf("") }
     var notifDeniedHint by remember { mutableStateOf(false) }
@@ -148,6 +152,23 @@ fun SettingsScreen(state: AppStateHolder) {
                         Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             OutlinedTextField(
+                                value = allowSecDraft,
+                                onValueChange = { allowSecDraft = it.filter { ch -> ch.isDigit() }.take(5) },
+                                label = { Text("解除阻断放行 (30–86400s)") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = graceSecDraft,
+                                onValueChange = { graceSecDraft = it.filter { ch -> ch.isDigit() }.take(4) },
+                                label = { Text("宽限秒数 (0–3600s)") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedTextField(
                                 value = intervalDraft,
                                 onValueChange = { intervalDraft = it.filter { ch -> ch.isDigit() }.take(4) },
                                 label = { Text("自定义间隔 (5–3600 秒)") },
@@ -158,13 +179,40 @@ fun SettingsScreen(state: AppStateHolder) {
                                 contentPadding = CompactButtonPadding,
                                 onClick = {
                                     val sec = intervalDraft.toIntOrNull()?.coerceIn(5, 3600) ?: 30
+                                    val aSec = allowSecDraft.toIntOrNull()?.coerceIn(30, 86400) ?: 600
+                                    val gSec = graceSecDraft.toIntOrNull()?.coerceIn(0, 3600) ?: 30
                                     intervalDraft = sec.toString()
-                                    state.saveLeakGuardConfig(sec, autoCheckDraft)
+                                    allowSecDraft = aSec.toString()
+                                    graceSecDraft = gSec.toString()
+                                    state.saveLeakGuardConfig(sec, autoCheckDraft, graceSeconds = gSec, allowSeconds = aSec)
                                 }
                             ) {
                                 SingleLineLabel("保存到路由")
                             }
                         }
+                        Spacer(Modifier.height(10.dp))
+                        HorizontalDivider(color = p.hairline)
+                        Spacer(Modifier.height(10.dp))
+                        val allowCnt = state.guardListState?.allowIps?.size ?: 0
+                        val blockCnt = state.guardListState?.blockIps?.size ?: 0
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                contentPadding = CompactButtonPadding,
+                                onClick = { state.openGuardListDialog() },
+                                modifier = Modifier.weight(1.2f)
+                            ) { SingleLineLabel("allow_ips / 阻断名单 ($allowCnt/$blockCnt)") }
+                            OutlinedButton(
+                                contentPadding = CompactButtonPadding,
+                                onClick = { state.openAclDialog() },
+                                modifier = Modifier.weight(1f)
+                            ) { SingleLineLabel("OpenClash ACL") }
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "allow_ips 白名单中的设备在切换失败自动断网或手动阻断时仍可保留外网访问；支持手动输入静态 IP / CIDR 网段。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = p.inkFaint
+                        )
                     }
                 }
             }
@@ -239,9 +287,22 @@ fun SettingsScreen(state: AppStateHolder) {
                         FilledTonalButton(
                             contentPadding = CompactButtonPadding,
                             onClick = {
+                                if (!Settings.canDrawOverlays(ctx)) {
+                                    Toast.makeText(ctx, "请先开启「悬浮窗权限」后再预览提醒", Toast.LENGTH_LONG).show()
+                                    runCatching {
+                                        ctx.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${ctx.packageName}")))
+                                    }
+                                    return@FilledTonalButton
+                                }
                                 val intent = Intent(ctx, LinkService::class.java).setAction(LinkService.ACTION_PREVIEW)
-                                if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(intent) else ctx.startService(intent)
-                                Toast.makeText(ctx, "已发送悬浮提醒预览", Toast.LENGTH_SHORT).show()
+                                val ok = runCatching {
+                                    if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(intent) else ctx.startService(intent)
+                                }
+                                Toast.makeText(
+                                    ctx,
+                                    if (ok.isSuccess) "已发送悬浮提醒预览" else "启动预览失败：${ok.exceptionOrNull()?.message ?: "系统限制"}",
+                                    Toast.LENGTH_SHORT
+                                ).show()
                             },
                             modifier = Modifier.weight(1f)
                         ) { SingleLineLabel("预览悬浮提醒") }
@@ -332,7 +393,172 @@ fun SettingsScreen(state: AppStateHolder) {
                 }
             }
 
-            // 4. Logs, Export & Maintenance (async I/O off main thread)
+            // 4. In-App GitHub Releases Updater
+            item(key = "app_update") {
+                val us = state.updateState
+                SignalCard(highlightBorder = if (us.hasUpdate) p.accent.copy(alpha = 0.65f) else null) {
+                    SectionHeader(
+                        title = "应用更新（GitHub Releases）",
+                        subtitle = "当前版本 v$versionName · 源：${AppUpdater.REPO_SLUG}",
+                        trailing = {
+                            if (us.hasUpdate && us.latest != null) {
+                                StatusPill("有新版 ${us.latest.tagName}", p.accent)
+                            } else {
+                                StatusPill(if (state.updateChannel == UpdateChannel.STABLE) "正式通道" else "预发布", p.inkMuted)
+                            }
+                        }
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        UpdateChannel.entries.forEach { ch ->
+                            FilterChip(
+                                selected = state.updateChannel == ch,
+                                onClick = { state.setUpdateChannelPref(ch, recheck = false) },
+                                label = { SingleLineLabel(ch.label) }
+                            )
+                        }
+                    }
+                    SettingToggleRow("启动时自动检查更新", "仅静默查询 GitHub，绝不自动下载或安装", state.updateAutoCheck) {
+                        state.setUpdateAutoCheckPref(it)
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            enabled = !us.checking && !us.downloading,
+                            contentPadding = CompactButtonPadding,
+                            onClick = { state.checkForUpdate(silent = false) },
+                            modifier = Modifier.weight(1f)
+                        ) { SingleLineLabel(if (us.checking) "检查中…" else "检查更新") }
+                        if (us.hasUpdate && us.latest != null) {
+                            Button(
+                                enabled = !us.downloading,
+                                contentPadding = CompactButtonPadding,
+                                onClick = { state.downloadAndInstallUpdate(ctx) },
+                                modifier = Modifier.weight(1.2f)
+                            ) {
+                                SingleLineLabel(
+                                    when {
+                                        us.downloading -> "下载中 ${us.downloadProgress}%"
+                                        us.downloadedPath.isNotBlank() -> "立即安装"
+                                        else -> "下载并安装"
+                                    }
+                                )
+                            }
+                        }
+                    }
+                    if (us.downloading) {
+                        Spacer(Modifier.height(8.dp))
+                        LinearProgressIndicator(
+                            progress = { (us.downloadProgress / 100f).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(99.dp)),
+                            color = p.accent,
+                            trackColor = p.hairline
+                        )
+                    }
+                    if (us.message.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(us.message, style = MaterialTheme.typography.bodySmall, color = if (us.hasUpdate) p.accent else p.inkMuted)
+                        if (state.updateChannel == UpdateChannel.STABLE && us.latest == null && us.message.contains("Pre-release")) {
+                            TextButton(
+                                contentPadding = TightButtonPadding,
+                                onClick = { state.setUpdateChannelPref(UpdateChannel.PRE_RELEASE, recheck = true) }
+                            ) { SingleLineLabel("切到 Pre-release 检查") }
+                        }
+                    }
+                    if (us.error.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(us.error, style = MaterialTheme.typography.bodySmall, color = p.danger)
+                    }
+                    us.latest?.let { rel ->
+                        Spacer(Modifier.height(8.dp))
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(p.cardElevated)
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                "${rel.name} (${rel.tagName})${if (rel.preRelease) " · Pre-release" else ""} · ${AppUpdater.formatBytes(rel.apkSize)}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = p.ink,
+                                fontWeight = FontWeight.Bold
+                            )
+                            if (rel.publishedAt.isNotBlank()) {
+                                Text("发布日期：${rel.publishedAt}", style = MaterialTheme.typography.labelSmall, color = p.inkFaint)
+                            }
+                            if (rel.body.isNotBlank()) {
+                                Text(rel.body.take(400), style = MaterialTheme.typography.labelSmall, color = p.inkMuted)
+                            }
+                            TextButton(
+                                contentPadding = TightButtonPadding,
+                                onClick = {
+                                    if (rel.htmlUrl.startsWith("https://")) {
+                                        runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(rel.htmlUrl))) }
+                                    }
+                                }
+                            ) { SingleLineLabel("在 GitHub 查看完整说明") }
+                        }
+                    }
+                }
+            }
+
+            // 5. About, Router Companion Compatibility & Docs
+            item(key = "about") {
+                val compVer = state.modeStatus.companionVersion.ifBlank { if (state.activeProfile != null) "旧版/未上报" else "未配对" }
+                SignalCard {
+                    SectionHeader("关于、开源与路由器配套", "MIT 开源 · 仅作局域网控制器，不创建本机 VPN")
+                    MetricKvRow("客户端版本", "v$versionName")
+                    MetricKvRow("路由器配套脚本", compVer, if (state.companionOutdated) p.warning else p.ink)
+                    if (state.companionOutdated) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "检测到路由器脚本较旧，部分新功能（如传输层切换、失败断网保护）需更新路由器伴侣脚本。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = p.warning
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        OutlinedButton(
+                            contentPadding = CompactButtonPadding,
+                            onClick = {
+                                clipboard.setText(AnnotatedString(AppUpdater.ROUTER_INSTALL_CMD))
+                                Toast.makeText(ctx, "已复制路由器一键升级命令", Toast.LENGTH_SHORT).show()
+                            }
+                        ) { SingleLineLabel("复制路由器升级命令") }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        OutlinedButton(
+                            contentPadding = TightButtonPadding,
+                            onClick = { runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(AppUpdater.REPO_URL))) } }
+                        ) { SingleLineLabel("README") }
+                        OutlinedButton(
+                            contentPadding = TightButtonPadding,
+                            onClick = { runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(AppUpdater.DEPLOY_DOC_URL))) } }
+                        ) { SingleLineLabel("部署文档") }
+                        OutlinedButton(
+                            contentPadding = TightButtonPadding,
+                            onClick = { runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(AppUpdater.CONTROL_API_URL))) } }
+                        ) { SingleLineLabel("API 文档") }
+                        OutlinedButton(
+                            contentPadding = TightButtonPadding,
+                            onClick = { runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(AppUpdater.CHANGELOG_URL))) } }
+                        ) { SingleLineLabel("更新日志") }
+                        OutlinedButton(
+                            contentPadding = TightButtonPadding,
+                            onClick = { runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(AppUpdater.LICENSE_URL))) } }
+                        ) { SingleLineLabel("MIT 协议") }
+                    }
+                }
+            }
+
+            // 6. Logs, Export & Maintenance (async I/O off main thread)
             item(key = "logs") {
                 SignalCard {
                     SectionHeader("日志与维护", "OpenClash Link v$versionName")
@@ -373,6 +599,7 @@ fun SettingsScreen(state: AppStateHolder) {
                                 scope.launch(Dispatchers.IO) {
                                     ctx.cacheDir?.deleteRecursively()
                                     withContext(Dispatchers.Main) {
+                                        state.clearUpdateCacheState()
                                         Toast.makeText(ctx, "缓存已清理", Toast.LENGTH_SHORT).show()
                                     }
                                 }
@@ -386,46 +613,74 @@ fun SettingsScreen(state: AppStateHolder) {
     }
 
     logDialogType?.let { type ->
-        AlertDialog(
-            onDismissRequest = { logDialogType = null },
-            containerColor = p.card,
-            title = { Text(AppLog.title(type), fontWeight = FontWeight.Bold, color = p.ink) },
-            text = {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 360.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(p.cardElevated)
-                        .padding(10.dp)
+        val isLoading = logDialogContent == "正在加载日志…" || logDialogContent.isEmpty()
+        SignalBottomSheet(
+            title = AppLog.title(type),
+            onDismiss = { logDialogType = null },
+            footer = {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    LazyColumn {
+                    OutlinedButton(
+                        modifier = Modifier.weight(1f),
+                        contentPadding = CompactButtonPadding,
+                        enabled = !isLoading,
+                        onClick = {
+                            clipboard.setText(AnnotatedString(logDialogContent))
+                            Toast.makeText(ctx, "已复制", Toast.LENGTH_SHORT).show()
+                        }
+                    ) { SingleLineLabel("复制") }
+                    OutlinedButton(
+                        modifier = Modifier.weight(1f),
+                        contentPadding = CompactButtonPadding,
+                        enabled = !isLoading,
+                        onClick = {
+                            val snapshot = logDialogContent
+                            val appCtx = ctx.applicationContext
+                            state.scope.launch {
+                                val msg = withContext(Dispatchers.IO) { exportLogToDownloads(appCtx, type, snapshot) }
+                                Toast.makeText(appCtx, msg, Toast.LENGTH_LONG).show()
+                            }
+                            logDialogType = null
+                        }
+                    ) { SingleLineLabel("导出") }
+                    Button(
+                        modifier = Modifier.weight(1f),
+                        contentPadding = CompactButtonPadding,
+                        onClick = { logDialogType = null }
+                    ) { SingleLineLabel("关闭") }
+                }
+            }
+        ) {
+            // Fixed height container prevents any vertical jumping while logs load asynchronously
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(380.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(p.cardElevated)
+                    .padding(12.dp),
+                contentAlignment = if (isLoading) Alignment.Center else Alignment.TopStart
+            ) {
+                if (isLoading) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        CircularProgressIndicator(modifier = Modifier.size(28.dp), color = p.accent, strokeWidth = 2.5.dp)
+                        Text("正在加载日志…", style = MaterialTheme.typography.bodySmall, color = p.inkMuted)
+                    }
+                } else {
+                    LazyColumn(modifier = Modifier.fillMaxSize()) {
                         item {
-                            Text(logDialogContent, style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace), color = p.inkMuted)
+                            Text(
+                                logDialogContent.ifBlank { "（暂无日志记录）" },
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                color = p.inkMuted
+                            )
                         }
                     }
                 }
-            },
-            dismissButton = {
-                TextButton(contentPadding = TightButtonPadding, onClick = {
-                    clipboard.setText(AnnotatedString(logDialogContent))
-                    Toast.makeText(ctx, "已复制", Toast.LENGTH_SHORT).show()
-                }) { SingleLineLabel("复制") }
-            },
-            confirmButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TextButton(contentPadding = TightButtonPadding, onClick = {
-                        val snapshot = logDialogContent
-                        scope.launch {
-                            val msg = withContext(Dispatchers.IO) { exportLogToDownloads(ctx, type, snapshot) }
-                            Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
-                        }
-                        logDialogType = null
-                    }) { SingleLineLabel("导出") }
-                    Button(contentPadding = TightButtonPadding, onClick = { logDialogType = null }) { SingleLineLabel("关闭") }
-                }
             }
-        )
+        }
     }
 }
 

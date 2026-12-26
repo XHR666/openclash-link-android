@@ -67,6 +67,7 @@ object RouterApiParsers {
             egressCity = obj.optString("egress_city", ""),
             dnsIp = obj.optString("dns_ip", ""),
             dnsGeo = obj.optString("dns_geo", ""),
+            dnsProbeOk = obj.optBoolean("dns_probe_ok", true),
             awgHandshakeAge = obj.optInt("awg_handshake_age", -1),
             mismatch = obj.optBoolean("mismatch", false),
             mismatchCount = obj.optInt("mismatch_count", 0),
@@ -83,6 +84,9 @@ object RouterApiParsers {
             awgProfile = obj.optString("awg_profile", ""),
             awgEndpoint = obj.optString("awg_endpoint", ""),
             awgHandshakeAge = obj.optInt("awg_handshake_age", -1),
+            awgTransport = AwgTransport.fromWire(obj.optString("awg_transport", "direct")),
+            awgFecRunning = obj.optBoolean("awg_fec_running", false),
+            awgUdp2rawRunning = obj.optBoolean("awg_udp2raw_running", false),
             openclashUp = obj.optBoolean("openclash_up", false),
             leakguardUp = obj.optBoolean("leakguard_up", false),
             tunUp = obj.optBoolean("tun_up", false),
@@ -94,6 +98,7 @@ object RouterApiParsers {
             dnsHijackActive = obj.optBoolean("dns_hijack_active", false),
             chinaIpRoute = obj.optString("china_ip_route", "0").ifBlank { "0" },
             canRollback = obj.optBoolean("can_rollback", false),
+            companionVersion = obj.optString("companion_version", ""),
             leakguard = parseLeakGuard(obj.optJSONObject("leakguard"))
         )
     }
@@ -109,6 +114,23 @@ object RouterApiParsers {
             message = obj.optString("message", ""),
             error = obj.optString("error", ""),
             rolledBack = obj.optBoolean("rolled_back", false)
+        )
+    }
+
+    fun parseAwgTransportStatus(obj: JSONObject): AwgTransportStatus {
+        return AwgTransportStatus(
+            transport = AwgTransport.fromWire(obj.optString("transport", "direct")),
+            fecAvailable = obj.optBoolean("fec_available", false),
+            faketcpAvailable = obj.optBoolean("faketcp_available", false),
+            fecRunning = obj.optBoolean("fec_running", false),
+            udp2rawRunning = obj.optBoolean("udp2raw_running", false),
+            fecServer = obj.optString("fec_server", ""),
+            rawServer = obj.optString("raw_server", ""),
+            fecMode = obj.optInt("fec_mode", 0),
+            fecParam = obj.optString("fec_param", "20:10").ifBlank { "20:10" },
+            fecTimeout = obj.optInt("fec_timeout", 8),
+            directEndpoint = obj.optString("direct_endpoint", ""),
+            hasKey = obj.optBoolean("has_key", false)
         )
     }
 
@@ -517,6 +539,91 @@ object RouterApiParsers {
         seconds % 86400 == 0 -> "每 ${seconds / 86400} 天"
         seconds % 3600 == 0 -> "每 ${seconds / 3600} 小时"
         else -> "每 ${seconds / 60} 分钟"
+    }
+
+    /**
+     * Validates a single IPv4 / IPv4 CIDR / IPv6 / IPv6 CIDR entry for allow_ips, block_ips, and ACL lists.
+     */
+    fun isValidIpOrCidr(raw: String): Boolean {
+        val s = raw.trim()
+        if (s.isEmpty() || s.length > 64) return false
+        if (s.any { it.isWhitespace() || it == ',' || it == ';' }) return false
+        val slash = s.indexOf('/')
+        val addrPart = if (slash >= 0) s.substring(0, slash) else s
+        val prefixPart = if (slash >= 0) s.substring(slash + 1) else null
+        if (addrPart.isEmpty()) return false
+        val isV4 = addrPart.contains('.') && !addrPart.contains(':')
+        val isV6 = addrPart.contains(':') && !addrPart.contains('.')
+        if (!isV4 && !isV6) return false
+        if (isV4) {
+            val octets = addrPart.split('.')
+            if (octets.size != 4) return false
+            for (o in octets) {
+                if (o.isEmpty() || o.length > 3 || !o.all { it.isDigit() }) return false
+                val v = o.toIntOrNull() ?: return false
+                if (v !in 0..255) return false
+            }
+            if (prefixPart != null) {
+                if (prefixPart.isEmpty() || !prefixPart.all { it.isDigit() }) return false
+                val p = prefixPart.toIntOrNull() ?: return false
+                if (p !in 0..32) return false
+            }
+            return true
+        }
+        // Basic IPv6 structural validation
+        if (addrPart.count { it == ':' } < 2 || addrPart.contains(":::")) return false
+        if (addrPart.split("::").size > 2) return false
+        val groups = addrPart.split(':').filter { it.isNotEmpty() }
+        if (groups.size > 8) return false
+        if (groups.any { g -> g.length > 4 || !g.all { c -> c in '0'..'9' || c in 'a'..'f' || c in 'A'..'F' } }) return false
+        if (prefixPart != null) {
+            if (prefixPart.isEmpty() || !prefixPart.all { it.isDigit() }) return false
+            val p = prefixPart.toIntOrNull() ?: return false
+            if (p !in 0..128) return false
+        }
+        return true
+    }
+
+    /**
+     * Parses a standard AmneziaWG / WireGuard `.conf` INI text into normalized lowercase keys
+     * (privatekey, publickey, endpoint, address, dns, mtu, persistentkeepalive, jc, jmin, jmax, s1..s4, h1..h4).
+     */
+    fun parseAwgConfText(raw: String): Map<String, String> {
+        val out = linkedMapOf<String, String>()
+        for (rawLine in raw.lineSequence()) {
+            val line = rawLine.substringBefore('#').trim()
+            if (line.isEmpty() || line.startsWith("[")) continue
+            val eq = line.indexOf('=')
+            if (eq <= 0) continue
+            val k = line.substring(0, eq).trim().lowercase(Locale.ROOT)
+            var v = line.substring(eq + 1).trim()
+            if (k == "address" || k == "dns") {
+                v = v.substringBefore(',').trim()
+            }
+            if (k.isNotEmpty() && v.isNotEmpty()) {
+                out[k] = v
+            }
+        }
+        return out
+    }
+
+    /**
+     * Normalizes user-entered router URLs, properly bracketing bare IPv6 literals even when a path is present.
+     */
+    fun normalizeRouterUrl(raw: String): String {
+        var s = raw.trim()
+        if (s.isEmpty()) return ""
+        if (!s.startsWith("http://", ignoreCase = true) && !s.startsWith("https://", ignoreCase = true)) {
+            val slashIdx = s.indexOf('/')
+            val hostPart = if (slashIdx >= 0) s.substring(0, slashIdx) else s
+            val pathPart = if (slashIdx >= 0) s.substring(slashIdx) else ""
+            s = if (hostPart.count { it == ':' } >= 2 && !hostPart.startsWith("[")) {
+                "http://[$hostPart]$pathPart"
+            } else {
+                "http://$s"
+            }
+        }
+        return s.trimEnd('/')
     }
 
     fun formatUptime(sec: Long): String {

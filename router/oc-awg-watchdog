@@ -19,7 +19,10 @@ CONF=${AWG_WATCHDOG_CONF:-/etc/awg/watchdog.conf}
 AWG_IF=${AWG_IF:-awgtest}
 AWG_META=${AWG_META:-/etc/awg/active.meta}
 AWG_INIT=${AWG_INIT:-/etc/init.d/awg-router}
-MODE_LOCK=${OC_MODE_LOCK:-/tmp/oc-mode.lock}
+TRANS_CONF=${AWG_TRANS_CONF:-/etc/awg/transport.conf}
+FEC_PID_FILE=${FEC_PID_FILE:-/var/run/oc-speederv2.pid}
+UDP2RAW_PID_FILE=${UDP2RAW_PID_FILE:-/var/run/oc-udp2raw.pid}
+MODE_LOCK=${OC_MODE_LOCK:-/tmp/oc-mode/switch.lock}
 STATE_DIR=${AWG_WATCHDOG_STATE_DIR:-/tmp/awg-watchdog}
 LOG_FILE="$STATE_DIR/watchdog.log"
 STATUS_FILE="$STATE_DIR/status.json"
@@ -136,7 +139,32 @@ wan_is_up() {
 }
 
 openclash_is_running() {
-  pgrep -f '/etc/openclash/clash' >/dev/null 2>&1 || pgrep -f 'clash_meta' >/dev/null 2>&1
+  pidof clash >/dev/null 2>&1 || pidof clash_meta >/dev/null 2>&1
+}
+
+transport_mode() {
+  local m="direct"
+  if [ -f "$TRANS_CONF" ]; then
+    m=$(sed -n 's/^TRANSPORT=//p' "$TRANS_CONF" 2>/dev/null | head -1 | tr -d '\r ')
+  fi
+  case "$m" in fec|fec_faketcp) printf '%s' "$m" ;; *) printf 'direct' ;; esac
+}
+
+pid_alive() {
+  local pf="$1" p
+  [ -f "$pf" ] || return 1
+  p=$(cat "$pf" 2>/dev/null | tr -cd '0-9')
+  [ -n "$p" ] && kill -0 "$p" 2>/dev/null
+}
+
+transport_helper_dead() {
+  local tm
+  tm=$(transport_mode)
+  case "$tm" in
+    fec) ! pid_alive "$FEC_PID_FILE" ;;
+    fec_faketcp) ! pid_alive "$FEC_PID_FILE" || ! pid_alive "$UDP2RAW_PID_FILE" ;;
+    *) return 1 ;;
+  esac
 }
 
 capture_evidence() {
@@ -180,10 +208,8 @@ cmd_check() {
     write_status "idle_openclash" -1 0 "none" "openclash_running"
     return 0
   fi
-  if [ -f "$MODE_LOCK" ]; then
-    local lock_age
-    lock_age=$(( $(now) - $(date -r "$MODE_LOCK" +%s 2>/dev/null || now) ))
-    if [ "$lock_age" -ge 0 ] && [ "$lock_age" -lt 120 ]; then
+  if [ -f "$MODE_LOCK" ] && command -v flock >/dev/null 2>&1; then
+    if ! flock -n "$MODE_LOCK" true 2>/dev/null; then
       write_status "idle_mode_switch" -1 0 "none" "mode_switch_in_progress"
       return 0
     fi
@@ -191,9 +217,12 @@ cmd_check() {
 
   dns=$(awg_dns)
   hs=$(awg_hs_age)
+  local tm helper_dead=0
+  tm=$(transport_mode)
+  transport_helper_dead && helper_dead=1
 
-  # 2. Fast-path healthy check
-  if [ "$hs" -ge 0 ] && [ "$hs" -le "$STALE_SEC" ]; then
+  # 2. Fast-path healthy check (unless transport helper died under fec/fec_faketcp)
+  if [ "$helper_dead" -eq 0 ] && [ "$hs" -ge 0 ] && [ "$hs" -le "$STALE_SEC" ]; then
     write_int 0 "$FAIL_FILE"
     write_int 0 "$CONSEC_REC_FILE"
     write_status "healthy" "$hs" 0 "none" "ok"
@@ -201,7 +230,7 @@ cmd_check() {
   fi
 
   # 3. Secondary tunnel probe before counting failure (handles quiet periods that immediately rekey on probe)
-  if probe_tunnel_dns "$dns"; then
+  if [ "$helper_dead" -eq 0 ] && probe_tunnel_dns "$dns"; then
     hs=$(awg_hs_age)
     write_int 0 "$FAIL_FILE"
     write_int 0 "$CONSEC_REC_FILE"
@@ -240,22 +269,27 @@ cmd_check() {
   capture_evidence "$hs" "$dns"
   write_int "$cur" "$LAST_REC_FILE"
 
-  # 8. Stage 1: Rotate local UDP source port without tearing down interface or routes
-  awg set "$AWG_IF" listen-port 0 >/dev/null 2>&1 || true
-  ping -c 1 -W 2 "$dns" >/dev/null 2>&1 || true
-  [ "$RECOVER_WAIT_SEC" -gt 0 ] && sleep "$RECOVER_WAIT_SEC"
-  new_hs=$(awg_hs_age)
-  if [ "$new_hs" -ge 0 ] && [ "$new_hs" -le 60 ] && probe_tunnel_dns "$dns"; then
-    new_sp=$(awg_sport)
-    write_int 0 "$FAIL_FILE"
-    write_int 0 "$CONSEC_REC_FILE"
-    log_evt "RECOVERED stage=1_rebind new_sport=${new_sp:-0} hs_age=${new_hs}s"
-    write_status "recovered" "$new_hs" 0 "stage1_rebind_ok" "new_sport_${new_sp:-0}"
-    return 0
+  # 8. Stage 1: Rotate local UDP source port (direct AWG only; skip when fec/fec_faketcp helper is in path)
+  new_hs=$hs
+  if [ "$tm" = "direct" ]; then
+    awg set "$AWG_IF" listen-port 0 >/dev/null 2>&1 || true
+    ping -c 1 -W 2 "$dns" >/dev/null 2>&1 || true
+    [ "$RECOVER_WAIT_SEC" -gt 0 ] && sleep "$RECOVER_WAIT_SEC"
+    new_hs=$(awg_hs_age)
+    if [ "$new_hs" -ge 0 ] && [ "$new_hs" -le 60 ] && probe_tunnel_dns "$dns"; then
+      new_sp=$(awg_sport)
+      write_int 0 "$FAIL_FILE"
+      write_int 0 "$CONSEC_REC_FILE"
+      log_evt "RECOVERED stage=1_rebind new_sport=${new_sp:-0} hs_age=${new_hs}s"
+      write_status "recovered" "$new_hs" 0 "stage1_rebind_ok" "new_sport_${new_sp:-0}"
+      return 0
+    fi
+    log_evt "STAGE1_FAILED hs_age=${new_hs}s escalating_to_stage2_restart"
+  else
+    log_evt "TRANSPORT_${tm}_DEGRADED helper_dead=${helper_dead} escalating_directly_to_stage2_restart"
   fi
 
-  # 9. Stage 2: Fallback full awg-router restart
-  log_evt "STAGE1_FAILED hs_age=${new_hs}s escalating_to_stage2_restart"
+  # 9. Stage 2: Full awg-router restart (also restarts speederv2 / udp2raw when enabled)
   "$AWG_INIT" restart >/dev/null 2>&1 || true
   [ "$RECOVER_WAIT_SEC" -gt 0 ] && sleep "$RECOVER_WAIT_SEC"
   ping -c 1 -W 2 "$dns" >/dev/null 2>&1 || true

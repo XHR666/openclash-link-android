@@ -52,6 +52,8 @@ object AppPrefs {
     private const val KEY_REDUCE_MOTION = "ui_reduce_motion"
     private const val KEY_STYLE = "ui_default_style"
     private const val KEY_NOTIFY = "notify_enabled"
+    private const val KEY_UPDATE_CHANNEL = "update_channel"
+    private const val KEY_UPDATE_AUTO_CHECK = "update_auto_check"
 
     fun loadAppearance(ctx: Context): AppearanceSettings {
         val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -82,6 +84,36 @@ object AppPrefs {
     fun setNotifyEnabled(ctx: Context, enabled: Boolean) {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putBoolean(KEY_NOTIFY, enabled)
+            .apply()
+    }
+
+    fun defaultUpdateChannelForVersion(versionName: String): String {
+        val v = versionName.lowercase()
+        return if (v.contains("-alpha") || v.contains("-beta") || v.contains("-rc")) "prerelease" else "stable"
+    }
+
+    fun getUpdateChannel(ctx: Context): String {
+        val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val saved = p.getString(KEY_UPDATE_CHANNEL, null)
+        if (!saved.isNullOrBlank()) return saved
+        val ver = runCatching {
+            ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: ""
+        }.getOrDefault("")
+        return defaultUpdateChannelForVersion(ver)
+    }
+
+    fun setUpdateChannel(ctx: Context, channelKey: String) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_UPDATE_CHANNEL, channelKey)
+            .apply()
+    }
+
+    fun isUpdateAutoCheck(ctx: Context): Boolean =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_UPDATE_AUTO_CHECK, true)
+
+    fun setUpdateAutoCheck(ctx: Context, enabled: Boolean) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_UPDATE_AUTO_CHECK, enabled)
             .apply()
     }
 }

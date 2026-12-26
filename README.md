@@ -14,7 +14,7 @@ proxy provider.
 ### What it is
 
 OpenClash Link v3 is a native Android app (**Kotlin + Jetpack Compose + Material 3**,
-zero WebView UI) paired with a modular, LAN-only OpenWrt control companion
+fully native UI) paired with a modular, LAN-only OpenWrt control companion
 (`router/`). The APK is a controller, OpenWrt manager, and diagnostics client;
 it is **not** a VPN client and never bypasses the router.
 
@@ -38,7 +38,8 @@ Key capabilities:
   - Cleanly switches between **Kernel AWG**, **Pure Hysteria2** (OpenClash `VPS-Select`),
     **Airport** (OpenClash `Airport-Select`), and **Direct** with `flock` serialization,
     atomic UCI/config snapshot, asynchronous task progress polling, real read-back
-    verification, and automatic rollback on failure.
+    verification, and fail-closed disconnect (`blocked_awaiting_rollback`) awaiting
+    explicit rollback confirmation on failure.
   - Optional TUN (`fake-ip-tun`, gVisor stack) / Mixed compatibility modes for Hy2/Airport
     (note: TUN adds router CPU overhead compared to Enhanced Redirect mode and is offered
     strictly for compatibility, not speed).
@@ -82,12 +83,21 @@ is bundled with this project:
 
 ### Install the router companion
 
+Online install (directly on the OpenWrt router):
+
+```sh
+rm -rf /tmp/oclink && mkdir -p /tmp/oclink && wget -qO- https://codeload.github.com/XHR666/openclash-link-android/tar.gz/refs/heads/master | tar -xz -C /tmp/oclink && sh /tmp/oclink/*/router/install.sh
+```
+
+Offline install (stream `router/` from your computer over SSH — works even before the router can reach GitHub):
+
 ```sh
 tar -C router -czf - . | ssh root@<router-lan-ip> 'mkdir -p /tmp/oclink && tar -C /tmp/oclink -xzf - && sh /tmp/oclink/install.sh'
 ```
 
-The installer deploys `/usr/lib/oclink/`, `/usr/sbin/oc-mode-manager`,
+The installer checks required OpenWrt dependencies (`uhttpd`, `curl`, `jsonfilter`, `nftables`, `flock`), deploys `/usr/lib/oclink/`, `/usr/sbin/oc-mode-manager`,
 `/usr/sbin/oc-awg-manager`, `/usr/sbin/oc-airport-manager`, `/usr/sbin/leakguard`,
+enables LeakGuard in read-only monitoring mode (`AUTO_BLOCK=0`),
 and configures a dedicated LAN-only `uhttpd.oclink` instance on `<lan-ip>:8081`
 (leaving LuCI on `:80` untouched). Read the generated token on the router
 (never commit or share it):
@@ -133,7 +143,7 @@ MIT. See [`LICENSE`](LICENSE).
 ### 项目是什么
 
 OpenClash Link v3 是一款原生 Android 客户端（**Kotlin + Jetpack Compose + Material 3**，
-零 WebView UI），搭配模块化的 OpenWrt 局域网控制端（`router/`）。APK 仅作为控制器、
+纯原生界面），搭配模块化的 OpenWrt 局域网控制端（`router/`）。APK 仅作为控制器、
 OpenWrt 移动管理端与网络诊断客户端，**不是** VPN 客户端，不会绕过路由器。
 
 核心能力：
@@ -148,7 +158,7 @@ OpenWrt 移动管理端与网络诊断客户端，**不是** VPN 客户端，不
   - 视觉设置：亮色/暗色/跟随系统、5 套强调色、舒适/紧凑密度、大字模式、减少动画、默认启动风格。
 - **四态路由器模式管理器（`oc-mode-manager`）**：
   - 支持在 **内核 AWG**、**纯 Hy2**（OpenClash `VPS-Select`）、**机场模式**（OpenClash `Airport-Select`）与 **直连**
-    之间安全切换；具备 `flock` 互斥锁、原子状态快照、异步任务进度轮询、真实出口/接口回读校验与失败自动回滚。
+    之间安全切换；具备 `flock` 互斥锁、原子状态快照、异步任务进度轮询、真实出口/接口回读校验；切换失败时自动断开非白名单外网防泄漏并弹窗询问是否回滚。
   - Hy2/机场模式可选增强模式（默认）或 TUN（`fake-ip-tun` / `gvisor`）兼容模式（TUN 仅用于特殊应用兼容，并非提速手段）。
 - **LeakGuard 默认只读巡检与告警（`AUTO_BLOCK=0`）**：
   - 全模式适配（内核 AWG 握手/出口/DNS、OpenClash Hy2/机场、直连）。
@@ -161,14 +171,23 @@ OpenWrt 移动管理端与网络诊断客户端，**不是** VPN 客户端，不
 
 ### 路由器端部署
 
+在线一键部署（在 OpenWrt SSH 中执行）：
+
+```sh
+rm -rf /tmp/oclink && mkdir -p /tmp/oclink && wget -qO- https://codeload.github.com/XHR666/openclash-link-android/tar.gz/refs/heads/master | tar -xz -C /tmp/oclink && sh /tmp/oclink/*/router/install.sh
+cat /etc/leakguard.token
+```
+
+离线推送部署（路由器暂无法访问 GitHub 时从电脑推送）：
+
 ```sh
 tar -C router -czf - . | ssh root@<路由器内网IP> 'mkdir -p /tmp/oclink && tar -C /tmp/oclink -xzf - && sh /tmp/oclink/install.sh'
 cat /etc/leakguard.token
 ```
 
-安装脚本会创建仅监听 LAN 地址的独立 `uhttpd.oclink` 实例（`:8081`），不干扰 `:80` LuCI，
-也不默认启用任何阻断规则。详细说明见 [`docs/ROUTER-DEPLOY.md`](docs/ROUTER-DEPLOY.md)
-与 [`docs/CONTROL-API.md`](docs/CONTROL-API.md)。
+安装脚本会自动检查依赖，创建仅监听 LAN 地址的独立 `uhttpd.oclink` 实例（`:8081`），不干扰 `:80` LuCI，
+并默认以只读模式启动 LeakGuard（不默认启用任何阻断规则）。详细前置条件、OpenClash 策略组模板与内核 AWG 配置见
+[`docs/ROUTER-DEPLOY.md`](docs/ROUTER-DEPLOY.md) 与 [`docs/CONTROL-API.md`](docs/CONTROL-API.md)。
 
 ### 从源码构建与验证
 

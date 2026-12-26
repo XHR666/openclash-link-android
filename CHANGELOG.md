@@ -1,5 +1,37 @@
 # Changelog
 
+## 3.0.0 — Official v3 release: dual-style Compose UI, 4-way mode manager, Kernel AWG FEC transport, in-app GitHub updater & hardened gates
+
+- **Kernel AWG Transport Acceleration & Stability (`router/awg-router.init`, `router/oc-awg-manager`)**:
+  - Added selectable Kernel AWG outer transport layer (`direct` / `fec` via UDPspeeder v2 /
+    `fec_faketcp` via UDPspeeder + udp2raw with automatic `nft` RST suppression) with handshake
+    verification and automatic rollback on failure.
+  - Added configurable anti-burst FEC tuning (`FEC_INTERVAL`, `FEC_MTU`, `FEC_SOCK_BUF`) preserved
+    across transport switches and applied to `speederv2` (`--sock-buf`, `-i`, `--mtu` for UDP-FEC),
+    plus receive packet steering (`rps_cpus=3`) on the `awgtest` interface.
+  - Hardened `setup_u2r_nft` to fail closed on unresolvable hostnames and validate IPv4/IPv6 endpoints.
+- **Fail-Closed Mode Switching & DNS 53 Hijack Consistency (`router/oc-mode-manager`, `router/oc-control.cgi`)**:
+  - Mode switches that fail verification now immediately block non-exempt LAN WAN traffic
+    (`blocked_awaiting_rollback`) to prevent silent IP/DNS leaks while prompting for explicit
+    rollback confirmation in the Android app.
+  - Unified fw4 LAN port-53 redirect detection across `mode_get`, `router_dns`, and
+    `router_kernel_get`, added one-tap confirmed `dns_hijack_on`, and added `dnsmasq.min_cache_ttl`
+    as well as LeakGuard `grace_seconds` / `allow_seconds` / `allow_ips` management.
+  - Improved `vps-provider-init.sh` to preserve trailing `rules:` when `VPS-Select` is the final
+    proxy group, and hardened secret/URL redaction across process/log endpoints.
+- **In-App GitHub Releases Updater (`AppUpdater.kt`) & UX Polish**:
+  - Added built-in GitHub Releases update checker with selectable **Stable** / **Pre-release**
+    channels, strict official-host HTTPS redirect checks, SHA-256 verification, and FileProvider
+    APK installation.
+  - Replaced plain black cold-launch screens with themed adaptive splash drawables (light/dark +
+    Android 12+ `windowSplashScreen*`).
+  - Added ipleak.net result reset & copy actions, reverse-chronological ANR log blocks with
+    idle-looper false-positive filtering, smoother sheet expansion animations, and direct file URLs
+    for documentation links.
+  - Upgraded companion API version to `3.0.0` (`LATEST_COMPANION_MIN = "3.0.0"`), removed
+    hardcoded local SDK paths from `scripts/check.sh`, and expanded offline gates to 13 Router +
+    6 Android isolated R1/R2 mutation checks plus GitHub Actions CI.
+
 ## 3.0.0-alpha3 — Continuous AWG timer, FlowRow protocol wizard, encrypted Airport subscriptions, LeakGuard status bar & security hardening
 
 - **Continuous AWG Handshake Ticker**:
@@ -280,4 +312,4 @@
 - Signed release build; unit tests for node filtering.
 
 Not verified yet: device installation, router deployment, live nftables
-blocking. These require the user's explicit test approval.
+blocking. These require manual verification against a live router.

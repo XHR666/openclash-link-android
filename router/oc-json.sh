@@ -90,7 +90,15 @@ redact_secrets() {
     -e 's/(AGE-SECRET-KEY-)[A-Za-z0-9]+/\1***REDACTED***/g' \
     -e 's/((PrivateKey|PreSharedKey)[[:space:]]*=[[:space:]]*)[^[:space:]]+/\1***REDACTED***/gi' \
     -e 's/(option[[:space:]]+(key|password|secret|dashboard_password)[[:space:]]+)[^[:space:]]+/\1***REDACTED***/gi' \
-    -e 's/((private-key|password|uuid|secret|pre-shared-key|aes-key|age-secret-key):[[:space:]]*)[^[:space:]]+/\1***REDACTED***/gi'
+    -e 's/((private-key|password|uuid|secret|pre-shared-key|aes-key|age-secret-key):[[:space:]]*)[^[:space:]]+/\1***REDACTED***/gi' \
+    -e 's/(^|[[:space:]])(-k[[:space:]]*)[^[:space:]]+/\1\2***REDACTED***/g' \
+    -e 's/(^|[[:space:]])(--key([[:space:]]+|=))[^[:space:]]+/\1\2***REDACTED***/g' \
+    -e 's/(pass:)[^[:space:]"'"'"']+/\1***REDACTED***/g' \
+    -e 's/(^|[[:space:]])(-[uU][[:space:]]+)[^[:space:]]+/\1\2***REDACTED***/g'
+}
+
+redact_process_urls() {
+  sed -E 's|(https?://[^/[:space:]"'"'"']+)/[^[:space:]"'"'"']+|\1/***REDACTED***|g'
 }
 
 run_detached() {

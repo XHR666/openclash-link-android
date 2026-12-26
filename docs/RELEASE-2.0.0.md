@@ -26,7 +26,7 @@
 - Real WebRTC/STUN leak detected against a HK proxy egress.
 - Alert overlay rendered above the Android launcher.
 - Notification is one instance; direct mode no longer shows bare IP/DNS dashes.
-- Light theme menu, settings, log clearing and sticky headers checked on Android test device.
+- Light theme menu, settings, log clearing and sticky headers checked on Android device.
 
 ## Notes
 

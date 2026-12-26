@@ -1,5 +1,6 @@
 package io.github.xhr666.openclashlink.ui.screens
 
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -14,6 +15,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -42,7 +46,7 @@ fun StyleBDashboardTab(state: AppStateHolder) {
             SkeletonCard(130.dp)
             SkeletonCard(120.dp)
         }
-        LaunchedEffect(Unit) { state.refreshOpenWrtAll() }
+        LaunchedEffect(Unit) { state.ensureOpenWrtTabLoaded(0) }
         return
     }
 
@@ -205,6 +209,8 @@ fun StyleBNetworkTab(state: AppStateHolder) {
     val p = LocalSignalPalette.current
     var editingRadio by remember { mutableStateOf<RouterWifiRadio?>(null) }
 
+    LaunchedEffect(Unit) { state.ensureOpenWrtTabLoaded(1) }
+
     LazyColumn(
         verticalArrangement = Arrangement.spacedBy(p.sectionGap),
         contentPadding = PaddingValues(bottom = 28.dp)
@@ -328,61 +334,79 @@ private fun WifiEditDialog(
     var confirmed by remember { mutableStateOf(false) }
     var err by remember { mutableStateOf("") }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = p.card,
-        title = { Text("修改 WiFi (${radio.band.uppercase()})", fontWeight = FontWeight.Bold, color = p.ink) },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("启用此无线信号", color = p.ink)
-                    Switch(checked = enabled, onCheckedChange = { enabled = it })
+    SignalBottomSheet(
+        title = "修改 WiFi (${radio.band.uppercase()})",
+        onDismiss = onDismiss,
+        footer = {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f), contentPadding = CompactButtonPadding) {
+                    SingleLineLabel("取消")
                 }
-                OutlinedTextField(value = ssid, onValueChange = { ssid = it }, label = { Text("SSID 名称") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it },
-                    label = { Text("新密码 (留空则不修改，至少 8 位)") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { confirmed = !confirmed }) {
-                    Checkbox(checked = confirmed, onCheckedChange = { confirmed = it })
-                    Text("我已确认修改 WiFi 会导致无线短暂重连", style = MaterialTheme.typography.bodySmall, color = p.ink)
-                }
-                if (err.isNotBlank()) Text(err, color = p.danger, style = MaterialTheme.typography.bodySmall)
-            }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
-        confirmButton = {
-            Button(
-                enabled = confirmed,
-                onClick = {
-                    if (password.isNotEmpty() && password.length < 8) {
-                        err = "密码长度至少 8 位"
-                        return@Button
+                Button(
+                    enabled = confirmed,
+                    modifier = Modifier.weight(1.3f),
+                    contentPadding = CompactButtonPadding,
+                    onClick = {
+                        if (password.isNotEmpty() && password.length < 8) {
+                            err = "密码长度至少 8 位"
+                            return@Button
+                        }
+                        onSave(enabled, ssid.trim(), password.ifEmpty { null })
                     }
-                    onSave(enabled, ssid.trim(), password.ifEmpty { null })
-                }
-            ) { Text("确认重载 WiFi") }
+                ) { SingleLineLabel("确认重载 WiFi") }
+            }
         }
-    )
+    ) {
+        Column(
+            modifier = Modifier
+                .heightIn(max = 380.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("启用此无线信号", color = p.ink)
+                Switch(checked = enabled, onCheckedChange = { enabled = it })
+            }
+            OutlinedTextField(value = ssid, onValueChange = { ssid = it }, label = { Text("SSID 名称") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(
+                value = password,
+                onValueChange = { password = it },
+                label = { Text("新密码 (留空则不修改，至少 8 位)") },
+                visualTransformation = PasswordVisualTransformation(),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(p.cardElevated)
+                    .clickable { confirmed = !confirmed }
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
+            ) {
+                Checkbox(checked = confirmed, onCheckedChange = { confirmed = it })
+                Text("我已确认修改 WiFi 会导致无线短暂重连", style = MaterialTheme.typography.bodySmall, color = p.ink)
+            }
+            if (err.isNotBlank()) Text(err, color = p.danger, style = MaterialTheme.typography.bodySmall)
+        }
+    }
 }
 
 // =========================================================================
 // STYLE B · TAB 2: 路由与防护 (Policy Routing, Firewall/nft, DNS Hijack Status)
 // =========================================================================
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun StyleBFirewallTab(state: AppStateHolder) {
     val p = LocalSignalPalette.current
     val dns = state.wrtDns
     val rt = state.wrtRouting
     val fw = state.wrtFirewall
+    var statusHelp by remember { mutableStateOf<StatusHelpInfo?>(null) }
+
+    LaunchedEffect(Unit) { state.ensureOpenWrtTabLoaded(2) }
 
     LazyColumn(
         verticalArrangement = Arrangement.spacedBy(p.sectionGap),
@@ -399,15 +423,77 @@ fun StyleBFirewallTab(state: AppStateHolder) {
         }
         item {
             SignalCard {
-                SectionHeader("DNS 与防泄漏重定向", "只读视图 · 展示真实 dnsmasq 与 fw4 53 端口规则")
+                SectionHeader("DNS 与防泄漏重定向", "展示真实 dnsmasq 与 fw4 dstnat_lan 53 端口规则 · 点击标签可看说明")
                 if (dns == null) {
-                    Text("暂无数据", color = p.inkMuted)
+                    Text("正在读取 DNS 与防火墙状态…", color = p.inkMuted)
                 } else {
                     MetricKvRow("上游解析服务器", dns.servers.ifBlank { "WAN DHCP / OpenClash" })
                     MetricKvRow("忽略上游 resolv (noresolv)", if (dns.noresolv) "开启" else "关闭")
                     MetricKvRow("fw4 53 端口强制重定向", if (dns.fwDnsHijack) "已生效 (防硬编码 DNS 泄漏)" else "未开启", if (dns.fwDnsHijack) p.healthy else p.warning)
-                    MetricKvRow("过滤 IPv6 AAAA", if (dns.filterAaaa) "开启" else "关闭")
+                    MetricKvRow("过滤 IPv6 AAAA", if (dns.filterAaaa) "开启" else "关闭", if (dns.filterAaaa) p.healthy else p.warning)
                     MetricKvRow("DNS 缓存条数", "${dns.cachesize}")
+                    Spacer(Modifier.height(6.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        StatusPill(
+                            text = if (dns.fwDnsHijack) "DNS 53 劫持已生效" else "DNS 53 未劫持",
+                            tone = if (dns.fwDnsHijack) p.healthy else p.warning,
+                            onClick = {
+                                statusHelp = if (dns.fwDnsHijack) {
+                                    StatusHelpInfo(
+                                        title = "DNS 53 强制重定向已生效",
+                                        badgeText = "防护正常",
+                                        tone = p.healthy,
+                                        summary = "fw4 dstnat_lan / dnsmasq 已将局域网设备发往外部 53 端口的硬编码 DNS 请求统一重定向到路由器本机。",
+                                        riskOrDownside = "无负面影响；唯一注意是手机若手动配了非标准明文 53 端口 DNS 也会被接管到路由器上游。",
+                                        howToFix = "当前已处于推荐状态，无需修改。"
+                                    )
+                                } else {
+                                    StatusHelpInfo(
+                                        title = "DNS 53 强制重定向未开启",
+                                        badgeText = "存在泄漏风险",
+                                        tone = p.warning,
+                                        summary = "路由器防火墙未检测到针对局域网 53 端口的强制重定向规则。",
+                                        riskOrDownside = "坏处：内置硬编码 DNS（如 223.5.5.5、114.114.114.114 或 8.8.8.8）的 App/IoT 设备会绕过路由器上游 DNS，导致 DNS 泄漏或解析归属地与出口 IP 不一致。",
+                                        howToFix = "点击下方「立即开启 DNS 53 劫持」按钮（或在「内核与底层配置 → 防火墙」中开启并保存），系统将自动写入 OCLink-LAN-DNS-Redirect 规则并重载防火墙。",
+                                        primaryActionLabel = "立即开启 DNS 53 劫持",
+                                        onPrimaryAction = { state.enableDnsHijack() }
+                                    )
+                                }
+                            }
+                        )
+                        StatusPill(
+                            text = if (dns.filterAaaa) "已过滤 AAAA" else "未过滤 IPv6 AAAA",
+                            tone = if (dns.filterAaaa) p.healthy else p.warning,
+                            onClick = {
+                                statusHelp = if (dns.filterAaaa) {
+                                    StatusHelpInfo(
+                                        title = "Dnsmasq 已过滤 IPv6 AAAA",
+                                        badgeText = "纯 IPv4 隧道推荐",
+                                        tone = p.healthy,
+                                        summary = "路由器仅向局域网返回 IPv4 (A) 记录，屏蔽不可达的 IPv6 (AAAA) 记录。",
+                                        riskOrDownside = "坏处：若未来开启了完整 IPv6 代理出口，开启此项会导致无法访问纯 IPv6 站点；在当前纯 IPv4 AWG 隧道下无副作用。",
+                                        howToFix = "如需调整，可在「内核与底层配置 → Dnsmasq」中切换。",
+                                        primaryActionLabel = "前往内核配置",
+                                        onPrimaryAction = { state.openKernelConfig() }
+                                    )
+                                } else {
+                                    StatusHelpInfo(
+                                        title = "Dnsmasq 未过滤 IPv6 AAAA",
+                                        badgeText = "纯 IPv4 隧道建议开启",
+                                        tone = p.warning,
+                                        summary = "当前路由器仍向手机返回 IPv6 AAAA 记录，但内核 AWG 隧道仅转发 IPv4（无 IPv6 默认路由）。",
+                                        riskOrDownside = "坏处：当路由器 LAN 开启了 IPv6 ULA 广播时，Android 手机（尤其是 Google Play、YouTube、Gmail 等 Cronet 应用）会先尝试不可达的 IPv6 地址，放大连接超时或网络报错概率。",
+                                        howToFix = "建议进入「内核与底层配置 → Dnsmasq」，开启「过滤 IPv6 AAAA 记录 (filter_aaaa)」并顺便把 min_cache_ttl 降为 0 或 60 秒。",
+                                        primaryActionLabel = "前往内核配置修改",
+                                        onPrimaryAction = { state.openKernelConfig() }
+                                    )
+                                }
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -432,6 +518,10 @@ fun StyleBFirewallTab(state: AppStateHolder) {
             }
         }
     }
+
+    statusHelp?.let { info ->
+        StatusDetailSheet(info = info, onDismiss = { statusHelp = null })
+    }
 }
 
 // =========================================================================
@@ -446,8 +536,7 @@ fun StyleBSystemTab(state: AppStateHolder) {
     var confirmServiceAction by remember { mutableStateOf<Pair<RouterServiceItem, String>?>(null) }
 
     LaunchedEffect(Unit) {
-        if (state.wrtLogs.isBlank()) state.loadRouterLogs()
-        if (state.wrtProcesses.isBlank()) state.loadRouterProcessesAndPackages()
+        state.ensureOpenWrtTabLoaded(3)
     }
 
     LazyColumn(
@@ -535,6 +624,9 @@ fun StyleBSystemTab(state: AppStateHolder) {
 @Composable
 private fun MonoBlock(title: String, content: String) {
     val p = LocalSignalPalette.current
+    val clipboard = LocalClipboardManager.current
+    val ctx = LocalContext.current
+    val canCopy = content.isNotBlank() && content != "—"
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -542,7 +634,27 @@ private fun MonoBlock(title: String, content: String) {
             .background(p.cardElevated)
             .padding(10.dp)
     ) {
-        Text(title, style = MaterialTheme.typography.labelMedium, color = p.accent)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(title, style = MaterialTheme.typography.labelMedium, color = p.accent, modifier = Modifier.weight(1f))
+            if (canCopy) {
+                Text(
+                    text = "复制",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = p.accent,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable {
+                            clipboard.setText(AnnotatedString(content))
+                            Toast.makeText(ctx, "已复制「$title」", Toast.LENGTH_SHORT).show()
+                        }
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            }
+        }
         Spacer(Modifier.height(4.dp))
         Text(
             text = content.take(3500),

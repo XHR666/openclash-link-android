@@ -3,7 +3,7 @@
 ## Fixes
 
 - Theme selection no longer depends on OEM UiModeManager; Activity-level
-  configuration + forceDarkAllowed=false fixes OEM inversion.
+  configuration + forceDarkAllowed=false fixes OEM dark-mode inversion.
 - Light theme status chip gets a light background and readable text.
 - Rounded Button shadows/insets no longer clip the left/right/bottom edges.
 - Repeated checks keep the last known IP/DNS instead of replacing them with

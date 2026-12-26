@@ -66,9 +66,59 @@ public final class AppLog {
             String line;
             while ((line = r.readLine()) != null) sb.append(line).append('\n');
             String s = sb.toString();
+            if (ANR.equals(type) || CRASH.equals(type)) {
+                String sorted = sortBlocksNewestFirst(s);
+                return sorted.length() > 20000 ? sorted.substring(0, 20000) : sorted;
+            }
             return s.length() > 20000 ? s.substring(s.length() - 20000) : s;
         } catch (Exception e) {
             return "读取失败：" + e.getMessage();
+        }
+    }
+
+    /**
+     * Sorts "-----"-delimited log blocks newest-first by leading "yyyy-MM-dd HH:mm:ss" timestamp.
+     * Ties keep later entries ahead of earlier entries.
+     */
+    public static String sortBlocksNewestFirst(String raw) {
+        if (raw == null || raw.trim().isEmpty()) return raw == null ? "" : raw;
+        String[] parts = raw.split("(?m)^-----\\s*$");
+        java.util.List<IndexedBlock> blocks = new java.util.ArrayList<>();
+        for (int i = 0; i < parts.length; i++) {
+            String trimmed = parts[i].trim();
+            if (trimmed.isEmpty()) continue;
+            int nl = trimmed.indexOf('\n');
+            String header = (nl >= 0 ? trimmed.substring(0, nl) : trimmed).trim();
+            blocks.add(new IndexedBlock(header, trimmed, i));
+        }
+        if (blocks.isEmpty()) return "";
+        blocks.sort((a, b) -> {
+            boolean aTs = a.header.matches("\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}.*");
+            boolean bTs = b.header.matches("\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}.*");
+            if (aTs && bTs) {
+                int cmp = b.header.compareTo(a.header);
+                if (cmp != 0) return cmp;
+            }
+            return Integer.compare(b.index, a.index);
+        });
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < blocks.size(); i++) {
+            if (i > 0) out.append("\n\n-----\n\n");
+            out.append(blocks.get(i).body);
+        }
+        out.append("\n-----");
+        return out.toString();
+    }
+
+    private static final class IndexedBlock {
+        final String header;
+        final String body;
+        final int index;
+
+        IndexedBlock(String header, String body, int index) {
+            this.header = header;
+            this.body = body;
+            this.index = index;
         }
     }
 

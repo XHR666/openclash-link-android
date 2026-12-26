@@ -55,6 +55,7 @@ class AppStateHolder(private val appContext: Context) {
     var nodeLatencies by mutableStateOf<Map<String, Int>>(emptyMap())
     var scanningNodes by mutableStateOf(false)
     var awgProfiles by mutableStateOf<List<AwgProfile>>(emptyList())
+    var awgTransportStatus by mutableStateOf(AwgTransportStatus())
     var vpsProvider by mutableStateOf<VpsProviderState?>(null)
     var airportList by mutableStateOf(AirportListResult(0, emptyList()))
     var routerConfigs by mutableStateOf<List<RouterConfigItem>>(emptyList())
@@ -95,8 +96,32 @@ class AppStateHolder(private val appContext: Context) {
     var wrtKernelConfig by mutableStateOf<RouterKernelConfig?>(null)
     var kernelConfigBusy by mutableStateOf(false)
 
-    // Global 2-step Manual Block dialog trigger (also used when opened from notification!)
+    // Global 2-step Manual Block & shared device list dialogs (accessible from Overview, Settings, Tools)
     var showManualBlockDialog by mutableStateOf(false)
+    var showGuardListDialog by mutableStateOf(false)
+    var showAclDialog by mutableStateOf(false)
+
+    // Style B tab load/invalidation tracking (prevents 9-way CGI CPU bursts while keeping settings synced)
+    private val wrtLoadedTabs = mutableSetOf<Int>()
+    private val wrtDirtyTabs = mutableSetOf<Int>()
+    private val wrtTabLoading = mutableSetOf<Int>()
+
+    // In-app GitHub Releases updater state
+    var updateChannel by mutableStateOf(UpdateChannel.fromKey(AppPrefs.getUpdateChannel(appContext)))
+    var updateAutoCheck by mutableStateOf(AppPrefs.isUpdateAutoCheck(appContext))
+    var updateState by mutableStateOf(UpdateCheckState(currentVersion = readAppVersion()))
+    val companionOutdated: Boolean
+        get() {
+            val ver = modeStatus.companionVersion.trim()
+            if (activeProfile == null || modeStatusSyncedAtElapsedMs == 0L) return false
+            if (ver.isBlank()) return true
+            return AppUpdater.compareVersions(ver, AppUpdater.LATEST_COMPANION_MIN) < 0
+        }
+
+    private fun readAppVersion(): String =
+        runCatching {
+            appContext.packageManager.getPackageInfo(appContext.packageName, 0).versionName ?: "3.0.0"
+        }.getOrDefault("3.0.0")
 
     private var pollJob: Job? = null
 
@@ -126,9 +151,23 @@ class AppStateHolder(private val appContext: Context) {
 
     fun switchStyle(style: AppStyle) {
         currentStyle = style
-        if (style == AppStyle.OPENWRT && wrtOverview == null) {
-            refreshOpenWrtAll()
+        if (style == AppStyle.OPENWRT) {
+            ensureOpenWrtTabLoaded(styleBTab)
+        } else if (activeProfile != null) {
+            scope.launch {
+                runCatching { withContext(Dispatchers.IO) { api().modeGet() } }.getOrNull()?.let { applyModeStatus(it) }
+            }
         }
+    }
+
+    fun openGuardListDialog() {
+        loadAclAndGuardLists()
+        showGuardListDialog = true
+    }
+
+    fun openAclDialog() {
+        loadAclAndGuardLists()
+        showAclDialog = true
     }
 
     fun reloadProfiles() {
@@ -148,11 +187,7 @@ class AppStateHolder(private val appContext: Context) {
         publishFeedback()
     }
 
-    fun selectProfile(profile: Profile) {
-        ProfileStore.touch(appContext, profile)
-        activeProfile = profile
-        profiles = ProfileStore.load(appContext)
-        showProfilesScreen = false
+    private fun resetRouterWorkspaceState() {
         showKernelConfigScreen = false
         speedHistory.clear()
         liveDownBps = 0L
@@ -163,6 +198,7 @@ class AppStateHolder(private val appContext: Context) {
         clashGroups = emptyList()
         nodeLatencies = emptyMap()
         awgProfiles = emptyList()
+        awgTransportStatus = AwgTransportStatus()
         vpsProvider = null
         airportList = AirportListResult(0, emptyList())
         routerConfigs = emptyList()
@@ -182,6 +218,17 @@ class AppStateHolder(private val appContext: Context) {
         wrtPackagesText = ""
         wrtBackups = emptyList()
         wrtKernelConfig = null
+        wrtLoadedTabs.clear()
+        wrtDirtyTabs.clear()
+        wrtTabLoading.clear()
+    }
+
+    fun selectProfile(profile: Profile) {
+        ProfileStore.touch(appContext, profile)
+        activeProfile = profile
+        profiles = ProfileStore.load(appContext)
+        showProfilesScreen = false
+        resetRouterWorkspaceState()
         refreshAll(initial = true)
         startLiveTelemetry()
     }
@@ -191,6 +238,7 @@ class AppStateHolder(private val appContext: Context) {
         reloadProfiles()
         if (activeProfile == null) {
             stopLiveTelemetry()
+            resetRouterWorkspaceState()
             showProfilesScreen = true
         }
     }
@@ -206,8 +254,13 @@ class AppStateHolder(private val appContext: Context) {
                 val (mode, clashOk) = withContext(Dispatchers.IO) {
                     RouterApiClient.validateProfile(draft)
                 }
+                val previousId = activeProfile?.id
+                draft.lastConnected = System.currentTimeMillis()
                 ProfileStore.upsert(appContext, draft)
                 reloadProfiles()
+                if (previousId != draft.id) {
+                    resetRouterWorkspaceState()
+                }
                 activeProfile = draft
                 applyModeStatus(mode)
                 showProfilesScreen = false
@@ -272,23 +325,27 @@ class AppStateHolder(private val appContext: Context) {
                 val cfg = withContext(Dispatchers.IO) { runCatching { api().lgConfigGet() }.getOrNull() }
                 if (cfg != null) lgConfig = cfg
 
-                // Load channels & nodes in parallel
+                // Load channels, guard lists & nodes in parallel
                 val awgDef = async(Dispatchers.IO) { runCatching { api().awgProfileList() }.getOrNull() }
+                val transDef = async(Dispatchers.IO) { runCatching { api().awgTransportGet() }.getOrNull() }
                 val apDef = async(Dispatchers.IO) { runCatching { api().airportList() }.getOrNull() }
                 val vpsDef = async(Dispatchers.IO) { runCatching { api().vpsGet() }.getOrNull() }
                 val cfgListDef = async(Dispatchers.IO) { runCatching { api().configList() }.getOrNull() }
+                val guardDef = async(Dispatchers.IO) { runCatching { api().lgGet() }.getOrNull() }
                 val groupsDef = async(Dispatchers.IO) {
                     if (ms.openclashUp) runCatching { RouterApiParsers.parseProxyGroups(clash().proxies()) }.getOrNull()
                     else emptyList()
                 }
                 awgDef.await()?.let { awgProfiles = it }
+                transDef.await()?.let { awgTransportStatus = it }
                 apDef.await()?.let { airportList = it }
                 vpsDef.await()?.let { vpsProvider = it }
                 cfgListDef.await()?.let { routerConfigs = it }
+                guardDef.await()?.let { guardListState = it }
                 groupsDef.await()?.let { clashGroups = it }
 
                 if (currentStyle == AppStyle.OPENWRT) {
-                    refreshOpenWrtInternal()
+                    refreshOpenWrtTabInternal(styleBTab)
                 }
                 feedbackEngine.finish("refresh", true, "已同步实时状态（${ms.mode.label}）")
                 publishFeedback()
@@ -347,7 +404,11 @@ class AppStateHolder(private val appContext: Context) {
                     } else {
                         clashGroups = emptyList()
                     }
+                    syncAfterMutation(dns = true, fw = true, routing = true, services = true, kernel = true)
                     feedbackEngine.finish("mode_switch", true, "已切换到 ${ms.mode.label} 并回读确认")
+                } else if (latest.awaitingRollback) {
+                    runCatching { withContext(Dispatchers.IO) { api().modeGet() } }.getOrNull()?.let { applyModeStatus(it) }
+                    feedbackEngine.finish("mode_switch", false, "切换失败已自动断开外网（非白名单），请选择是否回滚")
                 } else if (latest.rolledBack || latest.state == "rolled_back") {
                     runCatching { withContext(Dispatchers.IO) { api().modeGet() } }.getOrNull()?.let { applyModeStatus(it) }
                     feedbackEngine.finish("mode_switch", false, "切换失败已自动回滚：${latest.error}")
@@ -378,6 +439,7 @@ class AppStateHolder(private val appContext: Context) {
                 val ms = withContext(Dispatchers.IO) { api().modeGet() }
                 applyModeStatus(ms)
                 activeModeTask = null
+                syncAfterMutation(dns = true, fw = true, routing = true, services = true, kernel = true)
                 feedbackEngine.finish("mode_rollback", true, "已回滚到 ${ms.mode.label} 模式")
                 publishFeedback()
             } catch (e: Exception) {
@@ -385,6 +447,198 @@ class AppStateHolder(private val appContext: Context) {
                 publishFeedback()
             }
         }
+    }
+
+    fun keepDisconnectedAfterSwitchFail() {
+        activeModeTask = null
+        scope.launch {
+            runCatching { withContext(Dispatchers.IO) { api().modeGet() } }.getOrNull()?.let { applyModeStatus(it) }
+        }
+        showNotice(false, "已保持断网保护（非 allow_ips 设备阻断中），确认安全后可回滚或解除阻断")
+    }
+
+    // ---- In-App GitHub Updater ----
+
+    fun setUpdateChannelPref(channel: UpdateChannel, recheck: Boolean = false) {
+        updateChannel = channel
+        AppPrefs.setUpdateChannel(appContext, channel.key)
+        updateState = updateState.copy(latest = null, hasUpdate = false, message = "", error = "", downloadedPath = "", sha256Verified = null)
+        if (recheck) checkForUpdate(silent = false)
+    }
+
+    fun setUpdateAutoCheckPref(enabled: Boolean) {
+        updateAutoCheck = enabled
+        AppPrefs.setUpdateAutoCheck(appContext, enabled)
+    }
+
+    fun checkForUpdate(silent: Boolean = false) {
+        if (updateState.checking || updateState.downloading) return
+        val curVer = readAppVersion()
+        updateState = updateState.copy(
+            checking = true,
+            currentVersion = curVer,
+            error = "",
+            message = if (silent) updateState.message else "正在检查 GitHub ${updateChannel.label}…"
+        )
+        scope.launch {
+            try {
+                val rel = withContext(Dispatchers.IO) { AppUpdater.checkLatest(updateChannel) }
+                if (rel == null) {
+                    val msg = if (updateChannel == UpdateChannel.STABLE) {
+                        "当前 GitHub 尚无正式版 Release，可切换到 Pre-release 查看最新测试版"
+                    } else {
+                        "未在 GitHub 找到包含 APK 附件的发布版本"
+                    }
+                    updateState = updateState.copy(
+                        checking = false,
+                        latest = null,
+                        hasUpdate = false,
+                        message = msg,
+                        error = ""
+                    )
+                    return@launch
+                }
+                val newer = AppUpdater.isNewer(rel.tagName, curVer)
+                val tagChanged = updateState.latest?.tagName != rel.tagName
+                updateState = updateState.copy(
+                    checking = false,
+                    latest = rel,
+                    hasUpdate = newer,
+                    downloadedPath = if (tagChanged) "" else updateState.downloadedPath,
+                    sha256Verified = if (tagChanged) null else updateState.sha256Verified,
+                    downloadProgress = if (tagChanged) 0 else updateState.downloadProgress,
+                    message = if (newer) "发现新版本 ${rel.tagName}${if (rel.preRelease) " (Pre-release)" else ""}" else "当前已是最新版本（v$curVer）",
+                    error = ""
+                )
+            } catch (e: Exception) {
+                if (silent) {
+                    updateState = updateState.copy(checking = false)
+                } else {
+                    updateState = updateState.copy(
+                        checking = false,
+                        error = "检查更新失败：${friendlyError(e)}",
+                        message = ""
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearUpdateCacheState() {
+        updateState = updateState.copy(downloadedPath = "", sha256Verified = null, downloadProgress = 0)
+    }
+
+    fun downloadAndInstallUpdate(launchContext: Context) {
+        val rel = updateState.latest ?: return
+        if (updateState.downloading) return
+        if (!AppUpdater.canInstallPackages(appContext)) {
+            updateState = updateState.copy(message = "请先授予「安装未知应用」权限后再次点击安装")
+            runCatching { AppUpdater.openInstallPermissionSettings(appContext) }
+            return
+        }
+        val expectedSafe = rel.apkName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "update.apk" }
+        val expectedFinal = if (expectedSafe.endsWith(".apk", ignoreCase = true)) expectedSafe else "$expectedSafe.apk"
+        val existing = updateState.downloadedPath.takeIf { it.isNotBlank() }?.let { java.io.File(it) }
+        if (existing != null && existing.isFile && existing.name.equals(expectedFinal, ignoreCase = true) && existing.length() > 100_000L) {
+            runCatching { AppUpdater.launchInstaller(appContext, existing) }
+                .onFailure { updateState = updateState.copy(error = "拉起安装器失败：${friendlyError(it)}") }
+            return
+        }
+        updateState = updateState.copy(downloading = true, downloadProgress = 0, error = "", message = "正在下载 ${rel.apkName}…")
+        scope.launch {
+            try {
+                var lastUiStep = -1
+                val res = withContext(Dispatchers.IO) {
+                    AppUpdater.downloadApk(appContext, rel) { pct ->
+                        if (pct == 100 || pct - lastUiStep >= 4) {
+                            lastUiStep = pct
+                            scope.launch(Dispatchers.Main.immediate) {
+                                updateState = updateState.copy(downloadProgress = pct)
+                            }
+                        }
+                    }
+                }
+                val verifyText = if (res.sha256Verified == true) "SHA-256 校验通过" else "未提供校验文件，请确认来源可信"
+                updateState = updateState.copy(
+                    downloading = false,
+                    downloadProgress = 100,
+                    sha256Verified = res.sha256Verified,
+                    downloadedPath = res.file.absolutePath,
+                    message = "下载完成（$verifyText），正在打开安装器…"
+                )
+                AppUpdater.launchInstaller(appContext, res.file)
+            } catch (e: Exception) {
+                updateState = updateState.copy(
+                    downloading = false,
+                    downloadProgress = 0,
+                    error = "下载失败：${friendlyError(e)}",
+                    message = ""
+                )
+            }
+        }
+    }
+
+    // ---- Profile Backup Export / Import (SAF JSON) ----
+
+    fun exportProfilesToJson(includeSecrets: Boolean): String {
+        val arr = org.json.JSONArray()
+        profiles.forEach { prof ->
+            val o = org.json.JSONObject().apply {
+                put("name", prof.name)
+                put("control_url", prof.controlUrl)
+                put("controller_url", prof.controllerUrl)
+                if (includeSecrets) {
+                    put("control_token", prof.controlToken)
+                    put("controller_secret", prof.controllerSecret)
+                }
+            }
+            arr.put(o)
+        }
+        return org.json.JSONObject().apply {
+            put("app", "openclash-link")
+            put("version", 1)
+            put("includes_secrets", includeSecrets)
+            put("profiles", arr)
+        }.toString(2)
+    }
+
+    fun importProfilesFromJson(raw: String): String {
+        val root = org.json.JSONObject(raw)
+        val arr = root.optJSONArray("profiles") ?: throw ApiError("备份文件格式无效：缺少 profiles 数组", code = "BAD_BACKUP")
+        val existing = ProfileStore.load(appContext).toMutableList()
+        var added = 0
+        var updated = 0
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val name = o.optString("name", "").trim()
+            val controlUrl = o.optString("control_url", o.optString("controlUrl", "")).trim()
+            val controllerUrl = o.optString("controller_url", o.optString("controllerUrl", "")).trim()
+            val controlToken = o.optString("control_token", o.optString("controlToken", "")).trim()
+            val controllerSecret = o.optString("controller_secret", o.optString("controllerSecret", "")).trim()
+            if (name.isBlank() || controlUrl.isBlank()) continue
+            val match = existing.firstOrNull { it.controlUrl.equals(controlUrl, ignoreCase = true) }
+            if (match != null) {
+                match.name = name
+                if (controllerUrl.isNotBlank()) match.controllerUrl = controllerUrl
+                if (controlToken.isNotBlank()) match.controlToken = controlToken
+                if (controllerSecret.isNotBlank()) match.controllerSecret = controllerSecret
+                updated++
+            } else {
+                existing.add(Profile().apply {
+                    this.name = name
+                    this.controlUrl = controlUrl
+                    this.controllerUrl = controllerUrl
+                    this.controlToken = controlToken
+                    this.controllerSecret = controllerSecret
+                })
+                added++
+            }
+        }
+        ProfileStore.save(appContext, existing)
+        reloadProfiles()
+        val missingTok = existing.count { it.controlToken.isBlank() }
+        val suffix = if (missingTok > 0) "（其中 $missingTok 台未含 Token，请点编辑补充）" else ""
+        return "已导入：新增 $added 台，更新 $updated 台$suffix"
     }
 
     // ---- Node Switching & Latency Scan ----
@@ -421,8 +675,8 @@ class AppStateHolder(private val appContext: Context) {
 
     fun scanNodeLatencies() {
         if (scanningNodes || !modeStatus.openclashUp) return
+        if (!feedbackEngine.begin("node_scan", "正在并行测试所有节点延迟（不会改变当前节点）…")) return
         scanningNodes = true
-        feedbackEngine.begin("node_scan", "正在并行测试所有节点延迟（不会改变当前节点）…")
         publishFeedback()
         scope.launch(Dispatchers.IO) {
             NodeScanner.scan(clash(), object : NodeScanner.Callback {
@@ -496,18 +750,47 @@ class AppStateHolder(private val appContext: Context) {
         }
     }
 
-    fun saveLeakGuardConfig(intervalSec: Int, autoCheck: Boolean) {
-        if (!feedbackEngine.begin("lg_cfg", "正在保存自动健康检测周期…")) return
+    fun enableDnsHijack() {
+        if (!feedbackEngine.begin("dns_hijack", "正在启用 LAN 53 端口 DNS 强制劫持…")) return
+        publishFeedback()
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { api().dnsHijackOnConfirmed() }
+                applyModeStatus(withContext(Dispatchers.IO) { api().modeGet() })
+                syncAfterMutation(dns = true, fw = true, kernel = true)
+                feedbackEngine.finish("dns_hijack", true, "DNS 53 强制劫持已生效并完成回读校验")
+                publishFeedback()
+            } catch (e: Exception) {
+                feedbackEngine.finish("dns_hijack", false, "开启 DNS 53 劫持失败：${friendlyError(e)}")
+                publishFeedback()
+            }
+        }
+    }
+
+    fun saveLeakGuardConfig(
+        intervalSec: Int,
+        autoCheck: Boolean,
+        graceSeconds: Int? = null,
+        allowSeconds: Int? = null
+    ) {
+        if (!feedbackEngine.begin("lg_cfg", "正在保存 LeakGuard 守卫配置…")) return
         publishFeedback()
         scope.launch {
             try {
                 val updated = withContext(Dispatchers.IO) {
-                    api().lgConfigSet(checkInterval = intervalSec, autoCheck = autoCheck, autoBlock = false)
+                    api().lgConfigSet(
+                        checkInterval = intervalSec,
+                        autoCheck = autoCheck,
+                        autoBlock = null,
+                        graceSeconds = graceSeconds,
+                        allowSeconds = allowSeconds
+                    )
                 }
                 lgConfig = updated
+                runCatching { withContext(Dispatchers.IO) { api().modeGet() } }.getOrNull()?.let { applyModeStatus(it) }
                 feedbackEngine.finish(
                     "lg_cfg", true,
-                    "已保存：自动检测${if (updated.autoCheck) "开启（每 ${updated.checkInterval}s）" else "暂停"} · 仅只读告警"
+                    "已保存：自动检测${if (updated.autoCheck) "开启（每 ${updated.checkInterval}s）" else "暂停"} · 放行宽限 ${updated.allowSeconds}s"
                 )
                 publishFeedback()
             } catch (e: Exception) {
@@ -565,6 +848,7 @@ class AppStateHolder(private val appContext: Context) {
                 withContext(Dispatchers.IO) { api().awgProfileSelect(id) }
                 awgProfiles = withContext(Dispatchers.IO) { api().awgProfileList() }
                 applyModeStatus(withContext(Dispatchers.IO) { api().modeGet() })
+                syncAfterMutation(dns = true, routing = true, kernel = true)
                 feedbackEngine.finish("awg_select", true, "已切换到 AWG 配置 $id 并握手成功")
                 publishFeedback()
             } catch (e: Exception) {
@@ -585,6 +869,45 @@ class AppStateHolder(private val appContext: Context) {
                 publishFeedback()
             } catch (e: Exception) {
                 feedbackEngine.finish("awg_del", false, "删除失败：${friendlyError(e)}")
+                publishFeedback()
+            }
+        }
+    }
+
+    fun switchAwgTransport(target: AwgTransport) {
+        if (!feedbackEngine.begin("awg_trans", "正在切换 AWG 传输层到「${target.label}」并校验握手…")) return
+        publishFeedback()
+        scope.launch {
+            try {
+                val updated = withContext(Dispatchers.IO) { api().awgTransportSet(target) }
+                awgTransportStatus = updated
+                applyModeStatus(withContext(Dispatchers.IO) { api().modeGet() })
+                syncAfterMutation(routing = true, services = true, kernel = true)
+                feedbackEngine.finish("awg_trans", true, "AWG 传输层已切换到「${updated.transport.label}」并握手成功")
+                publishFeedback()
+            } catch (e: Exception) {
+                runCatching { withContext(Dispatchers.IO) { api().awgTransportGet() } }.getOrNull()?.let { awgTransportStatus = it }
+                runCatching { withContext(Dispatchers.IO) { api().modeGet() } }.getOrNull()?.let { applyModeStatus(it) }
+                feedbackEngine.finish("awg_trans", false, "传输层切换失败：${friendlyError(e)}")
+                publishFeedback()
+            }
+        }
+    }
+
+    fun saveAwgTransportConfig(target: AwgTransport, payload: JSONObject, onDone: () -> Unit) {
+        if (!feedbackEngine.begin("awg_trans_save", "正在保存 AWG 传输层参数…")) return
+        publishFeedback()
+        scope.launch {
+            try {
+                val updated = withContext(Dispatchers.IO) { api().awgTransportSet(target, payload) }
+                awgTransportStatus = updated
+                applyModeStatus(withContext(Dispatchers.IO) { api().modeGet() })
+                syncAfterMutation(routing = true, services = true, kernel = true)
+                feedbackEngine.finish("awg_trans_save", true, "传输层参数已保存（当前：${updated.transport.label}）")
+                publishFeedback()
+                onDone()
+            } catch (e: Exception) {
+                feedbackEngine.finish("awg_trans_save", false, "保存失败：${friendlyError(e)}")
                 publishFeedback()
             }
         }
@@ -747,8 +1070,8 @@ class AppStateHolder(private val appContext: Context) {
 
     fun loadAclAndGuardLists() {
         scope.launch {
-            aclState = withContext(Dispatchers.IO) { runCatching { api().aclGet() }.getOrNull() }
-            guardListState = withContext(Dispatchers.IO) { runCatching { api().lgGet() }.getOrNull() }
+            withContext(Dispatchers.IO) { runCatching { api().aclGet() }.getOrNull() }?.let { aclState = it }
+            withContext(Dispatchers.IO) { runCatching { api().lgGet() }.getOrNull() }?.let { guardListState = it }
         }
     }
 
@@ -762,6 +1085,7 @@ class AppStateHolder(private val appContext: Context) {
                     api().aclSet(mode, blackIps, cur?.blackMacs.orEmpty(), whiteIps, cur?.whiteMacs.orEmpty())
                 }
                 aclState = withContext(Dispatchers.IO) { api().aclGet() }
+                runCatching { withContext(Dispatchers.IO) { api().modeGet() } }.getOrNull()?.let { applyModeStatus(it) }
                 feedbackEngine.finish("acl_save", true, "设备分流名单已保存")
                 publishFeedback()
             } catch (e: Exception) {
@@ -778,7 +1102,8 @@ class AppStateHolder(private val appContext: Context) {
             try {
                 withContext(Dispatchers.IO) { api().lgSet(allowIps, blockIps) }
                 guardListState = withContext(Dispatchers.IO) { api().lgGet() }
-                feedbackEngine.finish("lg_list_save", true, "LeakGuard 设备名单已保存")
+                runCatching { withContext(Dispatchers.IO) { api().modeGet() } }.getOrNull()?.let { applyModeStatus(it) }
+                feedbackEngine.finish("lg_list_save", true, "LeakGuard 设备名单已保存（白名单 ${allowIps.size} · 阻断 ${blockIps.size}）")
                 publishFeedback()
             } catch (e: Exception) {
                 feedbackEngine.finish("lg_list_save", false, "保存失败：${friendlyError(e)}")
@@ -794,6 +1119,7 @@ class AppStateHolder(private val appContext: Context) {
             try {
                 withContext(Dispatchers.IO) { api().setOpenClashOption(key, value) }
                 applyModeStatus(withContext(Dispatchers.IO) { api().modeGet() })
+                syncAfterMutation(dns = true, fw = true, kernel = true)
                 feedbackEngine.finish("oc_opt", true, "$label 已更新")
                 publishFeedback()
             } catch (e: Exception) {
@@ -819,12 +1145,75 @@ class AppStateHolder(private val appContext: Context) {
         appContext.getSharedPreferences("openclash_link", Context.MODE_PRIVATE)
             .edit().putString("ipleak_session", fresh).apply()
         ipLeakSession = fresh
+        ipLeakResult = ""
+        ipLeakDnsResult = ""
+        showNotice(true, "已重置 ipleak Session 并清空测试结果")
+    }
+
+    fun clearIpLeakResults() {
+        ipLeakResult = ""
+        ipLeakDnsResult = ""
+    }
+
+    fun formatIpLeakCopyText(): String = buildString {
+        appendLine("ipleak.net 诊断结果")
+        appendLine("Session: $ipLeakSession")
+        if (ipLeakResult.isNotBlank()) {
+            appendLine("--- 出口 / IP 检测 ---")
+            appendLine(ipLeakResult.trim())
+        }
+        if (ipLeakDnsResult.isNotBlank()) {
+            appendLine("--- DNS 泄漏检测 ---")
+            appendLine(ipLeakDnsResult.trim())
+        }
+    }.trim()
+
+    fun clearFullDiagnostics() {
+        webRtcResult = "未检测"
+        stunResult = "未检测"
+        siteResults = emptyList()
+        purityResults = emptyList()
+    }
+
+    fun formatFullDiagnosticsCopyText(): String = buildString {
+        appendLine("综合泄漏与连通性探测结果")
+        appendLine("WebRTC 候选: $webRtcResult")
+        appendLine("STUN 映射: $stunResult")
+        if (siteResults.isNotEmpty()) {
+            appendLine("--- 站点可达性 ---")
+            siteResults.forEach { s ->
+                val st = if (s.code in 200..399) "HTTP ${s.code} (${s.ms} ms)" else (s.error ?: "失败")
+                appendLine("${s.name}: $st")
+            }
+        }
+        if (purityResults.isNotEmpty()) {
+            val hits = purityResults.count { it.bad }
+            appendLine("--- IP 纯净度 (${purityResults.size} 源 · 告警 $hits 项) ---")
+            purityResults.forEach { src ->
+                appendLine("${src.name}: ${src.status} ${src.detail}".trim())
+            }
+        }
+    }.trim()
+
+    fun clearSpeedProbe() {
+        speedProbeResult = null
+    }
+
+    fun formatSpeedProbeCopyText(): String {
+        val r = speedProbeResult ?: return ""
+        return buildString {
+            appendLine("路由器链路探测：${r.target}")
+            appendLine("丢包率：${r.lossPct}% · 均值延迟：${r.avgMs.ifBlank { "—" }} ms")
+            if (r.raw.isNotBlank()) {
+                appendLine(r.raw.trim())
+            }
+        }.trim()
     }
 
     fun queryIpLeak(family: String, query: String) {
         if (ipLeakBusy) return
+        if (!feedbackEngine.begin("ipleak_q", "正在查询 ipleak.net…")) return
         ipLeakBusy = true
-        feedbackEngine.begin("ipleak_q", "正在查询 ipleak.net…")
         publishFeedback()
         scope.launch {
             try {
@@ -846,8 +1235,8 @@ class AppStateHolder(private val appContext: Context) {
 
     fun detectIpLeakDns() {
         if (ipLeakBusy) return
+        if (!feedbackEngine.begin("ipleak_dns", "正在用新 Label 执行 ipleak DNS 泄漏检测…")) return
         ipLeakBusy = true
-        feedbackEngine.begin("ipleak_dns", "正在用新 Label 执行 ipleak DNS 泄漏检测…")
         publishFeedback()
         scope.launch {
             try {
@@ -869,8 +1258,8 @@ class AppStateHolder(private val appContext: Context) {
 
     fun runFullDiagnostics(activity: Activity?) {
         if (diagBusy) return
+        if (!feedbackEngine.begin("full_diag", "正在运行 STUN / WebRTC / IP 纯净度 / 多站点探测…")) return
         diagBusy = true
-        feedbackEngine.begin("full_diag", "正在运行 STUN / WebRTC / IP 纯净度 / 多站点探测…")
         publishFeedback()
 
         // WebRTC requires Activity main thread
@@ -925,15 +1314,24 @@ class AppStateHolder(private val appContext: Context) {
         }
     }
 
-    // ---- Style B: OpenWrt Mobile Manager ----
+    // ---- Style B: OpenWrt Mobile Manager (Tab-scoped, low-CPU paced refresh) ----
 
-    fun refreshOpenWrtAll() {
-        if (!feedbackEngine.begin("wrt_refresh", "正在读取 OpenWrt 完整系统与网络数据…")) return
+    fun refreshOpenWrtAll() = refreshOpenWrtTab(styleBTab)
+
+    fun refreshOpenWrtTab(tab: Int = styleBTab, forcePackages: Boolean = false) {
+        if (activeProfile == null) return
+        val tabName = when (tab) {
+            0 -> "仪表盘"
+            1 -> "网络与终端"
+            2 -> "路由与防护"
+            else -> "系统运维"
+        }
+        if (!feedbackEngine.begin("wrt_refresh", "正在刷新 OpenWrt「$tabName」…")) return
         publishFeedback()
         scope.launch {
             try {
-                refreshOpenWrtInternal()
-                feedbackEngine.finish("wrt_refresh", true, "OpenWrt 系统数据已刷新")
+                refreshOpenWrtTabInternal(tab, forcePackages = forcePackages)
+                feedbackEngine.finish("wrt_refresh", true, "OpenWrt「$tabName」已刷新")
                 publishFeedback()
             } catch (e: Exception) {
                 feedbackEngine.finish("wrt_refresh", false, "OpenWrt 读取失败：${friendlyError(e)}")
@@ -942,26 +1340,85 @@ class AppStateHolder(private val appContext: Context) {
         }
     }
 
-    private suspend fun refreshOpenWrtInternal() = coroutineScope {
-        val ov = async(Dispatchers.IO) { api().routerOverview() }
-        val ifs = async(Dispatchers.IO) { runCatching { api().routerInterfaces() }.getOrDefault(emptyList()) }
-        val cli = async(Dispatchers.IO) { runCatching { api().routerClients() }.getOrDefault(emptyList()) }
-        val wifi = async(Dispatchers.IO) { runCatching { api().routerWifi() }.getOrDefault(emptyList()) }
-        val rt = async(Dispatchers.IO) { runCatching { api().routerRouting() }.getOrNull() }
-        val fw = async(Dispatchers.IO) { runCatching { api().routerFirewall() }.getOrNull() }
-        val dns = async(Dispatchers.IO) { runCatching { api().routerDns() }.getOrNull() }
-        val svcs = async(Dispatchers.IO) { runCatching { api().routerServices() }.getOrDefault(emptyList()) }
-        val baks = async(Dispatchers.IO) { runCatching { api().routerBackups() }.getOrDefault(emptyList()) }
+    fun ensureOpenWrtTabLoaded(tab: Int) {
+        if (activeProfile == null) return
+        if (tab in wrtLoadedTabs && tab !in wrtDirtyTabs) return
+        if (!wrtTabLoading.add(tab)) return
+        scope.launch {
+            try {
+                refreshOpenWrtTabInternal(tab, forcePackages = false)
+            } catch (_: Exception) {
+                // Silent auto-load; manual refresh surfaces explicit errors
+            } finally {
+                wrtTabLoading.remove(tab)
+            }
+        }
+    }
 
-        wrtOverview = ov.await()
-        wrtInterfaces = ifs.await()
-        wrtClients = cli.await()
-        wrtWifi = wifi.await()
-        wrtRouting = rt.await()
-        wrtFirewall = fw.await()
-        wrtDns = dns.await()
-        wrtServices = svcs.await()
-        wrtBackups = baks.await()
+    private suspend fun refreshOpenWrtTabInternal(tab: Int, forcePackages: Boolean = false) {
+        // Keep Style A/B mode header synced with 1 lightweight call, then run ONLY active tab's CGI calls paced sequentially
+        runCatching { withContext(Dispatchers.IO) { api().modeGet() } }.getOrNull()?.let { applyModeStatus(it) }
+        when (tab) {
+            0 -> {
+                wrtOverview = withContext(Dispatchers.IO) { api().routerOverview() }
+                wrtBackups = withContext(Dispatchers.IO) { runCatching { api().routerBackups() }.getOrDefault(wrtBackups) }
+            }
+            1 -> {
+                wrtWifi = withContext(Dispatchers.IO) { runCatching { api().routerWifi() }.getOrDefault(wrtWifi) }
+                wrtClients = withContext(Dispatchers.IO) { runCatching { api().routerClients() }.getOrDefault(wrtClients) }
+                wrtInterfaces = withContext(Dispatchers.IO) { runCatching { api().routerInterfaces() }.getOrDefault(wrtInterfaces) }
+            }
+            2 -> {
+                wrtDns = withContext(Dispatchers.IO) { api().routerDns() }
+                wrtRouting = withContext(Dispatchers.IO) { runCatching { api().routerRouting() }.getOrDefault(wrtRouting) }
+                wrtFirewall = withContext(Dispatchers.IO) { runCatching { api().routerFirewall() }.getOrDefault(wrtFirewall) }
+            }
+            else -> {
+                wrtServices = withContext(Dispatchers.IO) { api().routerServices() }
+                wrtLogs = withContext(Dispatchers.IO) { runCatching { api().routerLogs(100, "") }.getOrDefault(wrtLogs) }
+                wrtProcesses = withContext(Dispatchers.IO) { runCatching { api().routerProcesses() }.getOrDefault(wrtProcesses) }
+                if (forcePackages || wrtPackagesText.isBlank()) {
+                    val (tot, txt) = withContext(Dispatchers.IO) { runCatching { api().routerPackages("") }.getOrDefault(wrtPackagesTotal to wrtPackagesText) }
+                    wrtPackagesTotal = tot
+                    wrtPackagesText = txt
+                }
+            }
+        }
+        wrtLoadedTabs.add(tab)
+        wrtDirtyTabs.remove(tab)
+    }
+
+    private suspend fun syncAfterMutation(
+        dns: Boolean = false,
+        fw: Boolean = false,
+        routing: Boolean = false,
+        services: Boolean = false,
+        kernel: Boolean = false
+    ) {
+        if (dns || fw || routing) wrtDirtyTabs.add(2)
+        if (services) {
+            wrtDirtyTabs.add(0)
+            wrtDirtyTabs.add(3)
+        }
+        // Immediately refresh already-loaded slices so Style B / KernelConfig never show stale values
+        if (dns && 2 in wrtLoadedTabs) {
+            runCatching { withContext(Dispatchers.IO) { api().routerDns() } }.getOrNull()?.let { wrtDns = it }
+        }
+        if (fw && 2 in wrtLoadedTabs) {
+            runCatching { withContext(Dispatchers.IO) { api().routerFirewall() } }.getOrNull()?.let { wrtFirewall = it }
+        }
+        if (routing && 2 in wrtLoadedTabs) {
+            runCatching { withContext(Dispatchers.IO) { api().routerRouting() } }.getOrNull()?.let { wrtRouting = it }
+        }
+        if (services && 3 in wrtLoadedTabs) {
+            runCatching { withContext(Dispatchers.IO) { api().routerServices() } }.getOrNull()?.let { wrtServices = it }
+        }
+        if (kernel && wrtKernelConfig != null) {
+            runCatching { withContext(Dispatchers.IO) { api().routerKernelGet() } }.getOrNull()?.let { wrtKernelConfig = it }
+        }
+        if (2 in wrtLoadedTabs && (!dns || wrtDns != null) && (!fw || wrtFirewall != null) && (!routing || wrtRouting != null)) {
+            wrtDirtyTabs.remove(2)
+        }
     }
 
     fun loadRouterLogs(filter: String = "") {
@@ -972,10 +1429,11 @@ class AppStateHolder(private val appContext: Context) {
 
     fun loadRouterProcessesAndPackages(pkgFilter: String = "") {
         scope.launch {
-            wrtProcesses = withContext(Dispatchers.IO) { runCatching { api().routerProcesses() }.getOrDefault("") }
-            val (tot, txt) = withContext(Dispatchers.IO) { runCatching { api().routerPackages(pkgFilter) }.getOrDefault(0 to "") }
-            wrtPackagesTotal = tot
-            wrtPackagesText = txt
+            withContext(Dispatchers.IO) { runCatching { api().routerProcesses() }.getOrNull() }?.let { wrtProcesses = it }
+            withContext(Dispatchers.IO) { runCatching { api().routerPackages(pkgFilter) }.getOrNull() }?.let { (tot, txt) ->
+                wrtPackagesTotal = tot
+                wrtPackagesText = txt
+            }
         }
     }
 
@@ -1003,6 +1461,9 @@ class AppStateHolder(private val appContext: Context) {
                 withContext(Dispatchers.IO) { api().routerServiceAction(service, op) }
                 delay(1500)
                 wrtServices = withContext(Dispatchers.IO) { api().routerServices() }
+                runCatching { withContext(Dispatchers.IO) { api().modeGet() } }.getOrNull()?.let { applyModeStatus(it) }
+                val touchNet = service in setOf("dnsmasq", "firewall", "awg-router", "openclash")
+                if (touchNet) syncAfterMutation(dns = true, fw = true, routing = true, kernel = true)
                 feedbackEngine.finish("wrt_svc", true, "已发送服务动作：$service $op")
                 publishFeedback()
             } catch (e: Exception) {
@@ -1075,8 +1536,9 @@ class AppStateHolder(private val appContext: Context) {
             try {
                 val updated = withContext(Dispatchers.IO) { api().routerKernelSet(payload) }
                 wrtKernelConfig = updated
-                // Refresh mode status in case DNS hijack or OpenClash options changed
+                // Immediately synchronize Style A (modeStatus) and Style B (DNS / Firewall / Routing)
                 runCatching { withContext(Dispatchers.IO) { api().modeGet() } }.getOrNull()?.let { applyModeStatus(it) }
+                syncAfterMutation(dns = true, fw = true, routing = true)
                 feedbackEngine.finish("kernel_set", true, "$actionLabel 已生效并完成回读校验")
                 publishFeedback()
                 onDone()
@@ -1096,7 +1558,15 @@ class AppStateHolder(private val appContext: Context) {
     }
 
     private fun friendlyError(e: Throwable): String {
-        val m = e.message?.trim()
-        return if (m.isNullOrEmpty()) e.javaClass.simpleName else m.take(220)
+        val m = e.message?.trim().orEmpty()
+        return when (e) {
+            is java.net.ConnectException, is java.net.NoRouteToHostException ->
+                "无法连接路由器控制端，请确认手机与路由器在同一局域网 Wi-Fi 且未开启手机 VPN（$m）"
+            is java.net.SocketTimeoutException ->
+                "连接超时，请检查路由器局域网地址、Wi-Fi 连接及控制端端口（:8081）"
+            is java.net.UnknownHostException ->
+                "无法解析地址，请检查网络或路由器 IP/域名（$m）"
+            else -> if (m.isEmpty()) e.javaClass.simpleName else m.take(220)
+        }
     }
 }

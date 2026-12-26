@@ -2,38 +2,265 @@
 START=99
 STOP=10
 
-AWG_IF=awgtest
-AWG_CONF=/etc/awg/awgtest.conf
-AWG_META=/etc/awg/active.meta
+umask 077
+
+AWG_IF=${AWG_IF:-awgtest}
+AWG_CONF=${AWG_CONF:-/etc/awg/awgtest.conf}
+AWG_META=${AWG_META:-/etc/awg/active.meta}
+TRANS_CONF=${AWG_TRANS_CONF:-/etc/awg/transport.conf}
+SPEEDER_BIN=${SPEEDER_BIN:-/usr/local/bin/speederv2}
+UDP2RAW_BIN=${UDP2RAW_BIN:-/usr/local/bin/udp2raw}
+FEC_PID_FILE=${FEC_PID_FILE:-/var/run/oc-speederv2.pid}
+UDP2RAW_PID_FILE=${UDP2RAW_PID_FILE:-/var/run/oc-udp2raw.pid}
+TRANS_FAILED_FILE=${AWG_TRANS_FAILED_FILE:-/tmp/oc-transport-failed}
+SPEEDER_LOG=${AWG_SPEEDER_LOG:-/tmp/oc-speederv2.log}
+UDP2RAW_LOG=${AWG_UDP2RAW_LOG:-/tmp/oc-udp2raw.log}
+NFT_TABLE=${AWG_NFT_TABLE:-oc_u2r}
+
+kv_get() {
+  local file="$1" key="$2"
+  [ -f "$file" ] || return 0
+  sed -n "s/^${key}=//p" "$file" 2>/dev/null | head -1 | tr -d '\r'
+}
 
 meta_get() {
-  [ -f "$AWG_META" ] || return 0
-  sed -n "s/^$1=//p" "$AWG_META" 2>/dev/null | head -1 | tr -d '\r '
+  kv_get "$AWG_META" "$1" | tr -d ' '
+}
+
+stop_transports() {
+  if [ -f "$FEC_PID_FILE" ]; then
+    kill "$(cat "$FEC_PID_FILE" 2>/dev/null)" 2>/dev/null || true
+    rm -f "$FEC_PID_FILE"
+  fi
+  if [ -f "$UDP2RAW_PID_FILE" ]; then
+    kill "$(cat "$UDP2RAW_PID_FILE" 2>/dev/null)" 2>/dev/null || true
+    rm -f "$UDP2RAW_PID_FILE"
+  fi
+  if command -v nft >/dev/null 2>&1; then
+    nft delete table inet "$NFT_TABLE" 2>/dev/null || true
+  fi
+}
+
+setup_u2r_nft() {
+  local raw_server="$1" raw_ip raw_port resolved
+  command -v nft >/dev/null 2>&1 || return 1
+  raw_ip=${raw_server%:*}
+  raw_port=${raw_server##*:}
+  case "$raw_port" in ''|*[!0-9]*) return 1 ;; esac
+  case "$raw_ip" in
+    \[*\])
+      raw_ip=${raw_ip#\[}; raw_ip=${raw_ip%\]}
+      case "$raw_ip" in ''|*[!0-9A-Fa-f:]*) return 1 ;; esac
+      nft delete table inet "$NFT_TABLE" 2>/dev/null || true
+      nft add table inet "$NFT_TABLE" || return 1
+      nft "add chain inet $NFT_TABLE out { type filter hook output priority -10; policy accept; }" || return 1
+      nft "add rule inet $NFT_TABLE out ip6 daddr $raw_ip tcp dport $raw_port tcp flags & rst == rst drop" || return 1
+      return 0
+      ;;
+    ''|*[!0-9.]*)
+      resolved=""
+      if command -v nslookup >/dev/null 2>&1; then
+        resolved=$(nslookup "$raw_ip" 2>/dev/null | awk '/^Name:/{in_ans=1; next} in_ans && /^Address/{for(i=1;i<=NF;i++) if($i ~ /^([0-9]+\.){3}[0-9]+$/ && $i !~ /^127\./) {print $i; exit}}')
+      fi
+      case "$resolved" in
+        ''|*[!0-9.]*) return 1 ;;
+        *.*.*.*) raw_ip="$resolved" ;;
+        *) return 1 ;;
+      esac
+      ;;
+  esac
+  nft delete table inet "$NFT_TABLE" 2>/dev/null || true
+  nft add table inet "$NFT_TABLE" || return 1
+  nft "add chain inet $NFT_TABLE out { type filter hook output priority -10; policy accept; }" || return 1
+  nft "add rule inet $NFT_TABLE out ip daddr $raw_ip tcp dport $raw_port tcp flags & rst == rst drop" || return 1
+}
+
+pid_running_non_zombie() {
+  local pf="$1" p st
+  [ -f "$pf" ] || return 1
+  p=$(cat "$pf" 2>/dev/null | tr -cd '0-9')
+  [ -n "$p" ] || return 1
+  kill -0 "$p" 2>/dev/null || return 1
+  if [ -r "/proc/$p/stat" ]; then
+    st=$(awk '{print $3}' "/proc/$p/stat" 2>/dev/null || echo "")
+    [ "$st" = "Z" ] && return 1
+  fi
+  return 0
+}
+
+start_transport_if_needed() {
+  local mode fec_srv fec_lport fec_mode fec_param fec_to fec_iv fec_mtu fec_sbuf fec_kf raw_srv raw_lport raw_fec_lport raw_kf peer_pub key
+  rm -f "$TRANS_FAILED_FILE"
+  stop_transports
+  [ -f "$TRANS_CONF" ] || return 0
+  mode=$(kv_get "$TRANS_CONF" TRANSPORT | tr -d ' ')
+  case "$mode" in
+    fec|fec_faketcp) ;;
+    *) return 0 ;;
+  esac
+
+  peer_pub=$(awg show "$AWG_IF" peers 2>/dev/null | head -n 1 | tr -d '\r ')
+  if [ -z "$peer_pub" ]; then
+    logger -t awg-router "transport $mode skipped: no peer pubkey"
+    echo "no_peer_pubkey" > "$TRANS_FAILED_FILE"
+    return 0
+  fi
+
+  fec_srv=$(kv_get "$TRANS_CONF" FEC_SERVER | tr -d ' ')
+  fec_lport=$(kv_get "$TRANS_CONF" FEC_LOCAL_PORT | tr -cd '0-9'); [ -n "$fec_lport" ] || fec_lport=4097
+  fec_mode=$(kv_get "$TRANS_CONF" FEC_MODE | tr -cd '0-9'); [ -n "$fec_mode" ] || fec_mode=0
+  fec_param=$(kv_get "$TRANS_CONF" FEC_PARAM | tr -cd '0-9:,'); [ -n "$fec_param" ] || fec_param="20:10"
+  fec_to=$(kv_get "$TRANS_CONF" FEC_TIMEOUT | tr -cd '0-9'); [ -n "$fec_to" ] || fec_to=8
+  fec_iv=$(kv_get "$TRANS_CONF" FEC_INTERVAL | tr -cd '0-9:')
+  fec_mtu=$(kv_get "$TRANS_CONF" FEC_MTU | tr -cd '0-9')
+  fec_sbuf=$(kv_get "$TRANS_CONF" FEC_SOCK_BUF | tr -cd '0-9')
+  case "$fec_sbuf" in ''|*[!0-9]*) fec_sbuf=2048 ;; esac
+  [ "$fec_sbuf" -ge 10 ] 2>/dev/null && [ "$fec_sbuf" -le 10240 ] 2>/dev/null || fec_sbuf=2048
+  fec_kf=$(kv_get "$TRANS_CONF" FEC_KEY_FILE | tr -d ' '); [ -n "$fec_kf" ] || fec_kf=/etc/awg/transport.key
+  raw_srv=$(kv_get "$TRANS_CONF" RAW_SERVER | tr -d ' ')
+  raw_lport=$(kv_get "$TRANS_CONF" RAW_LOCAL_PORT | tr -cd '0-9'); [ -n "$raw_lport" ] || raw_lport=4096
+  raw_fec_lport=$(kv_get "$TRANS_CONF" RAW_FEC_LOCAL_PORT | tr -cd '0-9'); [ -n "$raw_fec_lport" ] || raw_fec_lport=4095
+  raw_kf=$(kv_get "$TRANS_CONF" RAW_KEY_FILE | tr -d ' '); [ -n "$raw_kf" ] || raw_kf="$fec_kf"
+
+  if [ "$mode" = "fec" ]; then
+    if [ ! -x "$SPEEDER_BIN" ] || [ -z "$fec_srv" ] || [ ! -s "$fec_kf" ]; then
+      logger -t awg-router "transport fec unavailable, falling back to direct"
+      echo "fec_unavailable" > "$TRANS_FAILED_FILE"
+      return 0
+    fi
+    key=$(tr -d '\r\n' < "$fec_kf" 2>/dev/null)
+    set -- "$SPEEDER_BIN" -c -l "127.0.0.1:$fec_lport" -r "$fec_srv" -k "$key" \
+      --mode "$fec_mode" -f "$fec_param" --timeout "$fec_to" --sock-buf "$fec_sbuf"
+    [ -n "$fec_iv" ] && set -- "$@" -i "$fec_iv"
+    [ -n "$fec_mtu" ] && [ "$fec_mtu" -ge 1000 ] 2>/dev/null && [ "$fec_mtu" -le 1450 ] 2>/dev/null && set -- "$@" --mtu "$fec_mtu"
+    "$@" </dev/null >"$SPEEDER_LOG" 2>&1 &
+    echo $! > "$FEC_PID_FILE"
+    sleep 1
+    if ! pid_running_non_zombie "$FEC_PID_FILE"; then
+      logger -t awg-router "speederv2 failed to start, falling back to direct"
+      echo "speederv2_exit" > "$TRANS_FAILED_FILE"
+      stop_transports
+      return 0
+    fi
+    awg set "$AWG_IF" peer "$peer_pub" endpoint "127.0.0.1:$fec_lport" || {
+      logger -t awg-router "awg set fec endpoint failed"
+      echo "awg_set_fec_failed" > "$TRANS_FAILED_FILE"
+      stop_transports
+      return 0
+    }
+    logger -t awg-router "transport fec active (mode=$fec_mode f=$fec_param i=${fec_iv:-0} mtu=${fec_mtu:-1250} sbuf=$fec_sbuf -> $fec_srv)"
+    return 0
+  fi
+
+  if [ "$mode" = "fec_faketcp" ]; then
+    if [ ! -x "$SPEEDER_BIN" ] || [ ! -x "$UDP2RAW_BIN" ] || [ -z "$raw_srv" ] || [ ! -s "$raw_kf" ]; then
+      logger -t awg-router "transport fec_faketcp unavailable, falling back to direct"
+      echo "faketcp_unavailable" > "$TRANS_FAILED_FILE"
+      return 0
+    fi
+    if ! setup_u2r_nft "$raw_srv"; then
+      logger -t awg-router "nft setup for udp2raw failed, falling back to direct"
+      echo "nft_setup_failed" > "$TRANS_FAILED_FILE"
+      stop_transports
+      return 0
+    fi
+    key=$(tr -d '\r\n' < "$raw_kf" 2>/dev/null)
+    "$UDP2RAW_BIN" -c -l "127.0.0.1:$raw_lport" -r "$raw_srv" -k "$key" \
+      --raw-mode faketcp --cipher-mode aes128cbc --auth-mode hmac_sha1 --fix-gro \
+      </dev/null >"$UDP2RAW_LOG" 2>&1 &
+    echo $! > "$UDP2RAW_PID_FILE"
+    sleep 1
+    if ! pid_running_non_zombie "$UDP2RAW_PID_FILE"; then
+      logger -t awg-router "udp2raw failed to start, falling back to direct"
+      echo "udp2raw_exit" > "$TRANS_FAILED_FILE"
+      stop_transports
+      return 0
+    fi
+    set -- "$SPEEDER_BIN" -c -l "127.0.0.1:$raw_fec_lport" -r "127.0.0.1:$raw_lport" -k "$key" \
+      --mode "$fec_mode" -f "$fec_param" --timeout "$fec_to" --sock-buf "$fec_sbuf"
+    [ -n "$fec_iv" ] && set -- "$@" -i "$fec_iv"
+    "$@" </dev/null >"$SPEEDER_LOG" 2>&1 &
+    echo $! > "$FEC_PID_FILE"
+    sleep 1
+    if ! pid_running_non_zombie "$FEC_PID_FILE"; then
+      logger -t awg-router "speederv2 (raw) failed to start, falling back to direct"
+      echo "speederv2_raw_exit" > "$TRANS_FAILED_FILE"
+      stop_transports
+      return 0
+    fi
+    awg set "$AWG_IF" peer "$peer_pub" endpoint "127.0.0.1:$raw_fec_lport" || {
+      logger -t awg-router "awg set fec_faketcp endpoint failed"
+      echo "awg_set_faketcp_failed" > "$TRANS_FAILED_FILE"
+      stop_transports
+      return 0
+    }
+    logger -t awg-router "transport fec_faketcp active (mode=$fec_mode f=$fec_param i=${fec_iv:-0} sbuf=$fec_sbuf -> $raw_srv)"
+    return 0
+  fi
+}
+
+lan_if() {
+  local dev
+  dev=$(uci -q get network.lan.device 2>/dev/null || true)
+  [ -n "$dev" ] && { printf '%s' "$dev"; return; }
+  printf 'br-lan'
 }
 
 lan_cidr() {
-  local ip
+  local lif route ip mask
+  lif=$(lan_if)
+  route=$(ip -4 route show dev "$lif" proto kernel scope link 2>/dev/null | awk '$1 ~ /^([0-9]+\.){3}[0-9]+\/[0-9]+$/ {print $1; exit}')
+  if [ -n "$route" ]; then
+    printf '%s' "$route"
+    return
+  fi
   ip=$(uci -q get network.lan.ipaddr 2>/dev/null || echo "192.168.1.1/24")
+  mask=$(uci -q get network.lan.netmask 2>/dev/null || true)
   case "$ip" in
     */*)
-      local base mask
-      base=${ip%%/*}; mask=${ip#*/}
-      printf '%s.0/%s' "${base%.*}" "$mask"
+      awk -v s="$ip" 'BEGIN{
+        split(s, p, "/"); split(p[1], o, "."); m = p[2] + 0
+        if (m < 0 || m > 32) m = 24
+        ipn = ((o[1]*256 + o[2])*256 + o[3])*256 + o[4]
+        host_bits = 32 - m
+        step = (host_bits == 32) ? 4294967296 : (2 ^ host_bits)
+        net = int(ipn / step) * step
+        a = int(net / 16777216) % 256; b = int(net / 65536) % 256; c = int(net / 256) % 256; d = net % 256
+        printf "%d.%d.%d.%d/%d", a, b, c, d, m
+      }'
       ;;
-    *.*.*.*) printf '%s.0/24' "${ip%.*}" ;;
+    *.*.*.*)
+      if [ -n "$mask" ]; then
+        awk -v ip="$ip" -v mk="$mask" 'BEGIN{
+          split(ip, o, "."); split(mk, m, ".")
+          bits = 0
+          for (i = 1; i <= 4; i++) {
+            v = m[i] + 0; r = 0
+            for (b = 128; b >= 1; b = int(b/2)) {
+              if (int(v / b) % 2 == 1) { bits++; if (int(o[i] / b) % 2 == 1) r += b }
+            }
+            out[i] = r
+          }
+          printf "%d.%d.%d.%d/%d", out[1], out[2], out[3], out[4], bits
+        }'
+      else
+        printf '%s.0/24' "${ip%.*}"
+      fi
+      ;;
     *) printf '192.168.1.0/24' ;;
   esac
 }
 
 start() {
   [ -f "$AWG_CONF" ] || return 0
-  local addr mtu dns cidr dns_net
+  local addr mtu dns cidr dns_net lif
   addr=$(meta_get ADDRESS); [ -n "$addr" ] || addr="10.0.0.2/32"
   mtu=$(meta_get MTU); [ -n "$mtu" ] || mtu="1280"
   dns=$(meta_get DNS); [ -n "$dns" ] || dns="10.0.0.1"
-  dns_net="${dns%.*}.0/24"
+  lif=$(lan_if)
   cidr=$(lan_cidr)
 
+  stop_transports
   ip link del "$AWG_IF" 2>/dev/null || true
   ip link add dev "$AWG_IF" type amneziawg || return 1
   awg setconf "$AWG_IF" "$AWG_CONF" || {
@@ -41,12 +268,17 @@ start() {
     ip link del "$AWG_IF" 2>/dev/null || true
     return 1
   }
+  start_transport_if_needed
   ip link set dev "$AWG_IF" mtu "$mtu" up
+  [ -w "/sys/class/net/$AWG_IF/queues/rx-0/rps_cpus" ] && echo 3 > "/sys/class/net/$AWG_IF/queues/rx-0/rps_cpus" 2>/dev/null || true
   ip addr add "$addr" dev "$AWG_IF" 2>/dev/null || true
-  ip route replace "$dns_net" dev "$AWG_IF" scope link
+  case "$dns" in
+    *:*) ip -6 route replace "$dns/128" dev "$AWG_IF" scope link 2>/dev/null || true ;;
+    *.*.*.*) dns_net="${dns%.*}.0/24"; ip route replace "$dns_net" dev "$AWG_IF" scope link ;;
+  esac
   ip rule del from "$cidr" lookup 200 priority 1000 2>/dev/null || true
   ip rule add from "$cidr" lookup 200 priority 1000
-  ip route replace "$cidr" dev br-lan scope link table 200
+  ip route replace "$cidr" dev "$lif" scope link table 200
   ip route replace default dev "$AWG_IF" table 200
 }
 
@@ -54,9 +286,12 @@ stop() {
   local cidr dns dns_net
   cidr=$(lan_cidr)
   dns=$(meta_get DNS); [ -n "$dns" ] || dns="10.0.0.1"
-  dns_net="${dns%.*}.0/24"
   ip rule del from "$cidr" lookup 200 priority 1000 2>/dev/null || true
   ip route flush table 200 2>/dev/null || true
-  ip route del "$dns_net" dev "$AWG_IF" 2>/dev/null || true
+  case "$dns" in
+    *:*) ip -6 route del "$dns/128" dev "$AWG_IF" 2>/dev/null || true ;;
+    *.*.*.*) dns_net="${dns%.*}.0/24"; ip route del "$dns_net" dev "$AWG_IF" 2>/dev/null || true ;;
+  esac
   ip link del "$AWG_IF" 2>/dev/null || true
+  stop_transports
 }

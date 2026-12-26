@@ -36,7 +36,12 @@ SIMULATE_FAIL_STAGE=${OC_MODE_SIMULATE_FAIL_STAGE:-}
 
 mkdir -p "$STATE_DIR"
 
-log() { echo "$(date '+%F %T') $*" >> "$HISTORY_LOG"; }
+log() {
+  if [ -f "$HISTORY_LOG" ] && [ "$(wc -c < "$HISTORY_LOG" 2>/dev/null || echo 0)" -gt 131072 ]; then
+    tail -n 200 "$HISTORY_LOG" > "$HISTORY_LOG.tmp" 2>/dev/null && mv "$HISTORY_LOG.tmp" "$HISTORY_LOG" || true
+  fi
+  echo "$(date '+%F %T') $*" >> "$HISTORY_LOG"
+}
 now_ts() { date +%s; }
 
 uci_get() { uci -q get "$1" 2>/dev/null || true; }
@@ -50,16 +55,46 @@ lan_ip() {
 }
 
 lan_cidr() {
-  local ip
+  local lif route ip mask
+  lif=$(uci_get network.lan.device)
+  [ -n "$lif" ] || lif="br-lan"
+  route=$(ip -4 route show dev "$lif" proto kernel scope link 2>/dev/null | awk '$1 ~ /^([0-9]+\.){3}[0-9]+\/[0-9]+$/ {print $1; exit}')
+  if [ -n "$route" ]; then
+    printf '%s' "$route"
+    return
+  fi
   ip=$(uci_get network.lan.ipaddr)
+  mask=$(uci_get network.lan.netmask)
   case "$ip" in
     */*)
-      local base mask
-      base=${ip%%/*}; mask=${ip#*/}
-      printf '%s.0/%s' "${base%.*}" "$mask"
+      awk -v s="$ip" 'BEGIN{
+        split(s, p, "/"); split(p[1], o, "."); m = p[2] + 0
+        if (m < 0 || m > 32) m = 24
+        ipn = ((o[1]*256 + o[2])*256 + o[3])*256 + o[4]
+        host_bits = 32 - m
+        step = (host_bits == 32) ? 4294967296 : (2 ^ host_bits)
+        net = int(ipn / step) * step
+        a = int(net / 16777216) % 256; b = int(net / 65536) % 256; c = int(net / 256) % 256; d = net % 256
+        printf "%d.%d.%d.%d/%d", a, b, c, d, m
+      }'
       ;;
     *.*.*.*)
-      printf '%s.0/24' "${ip%.*}"
+      if [ -n "$mask" ]; then
+        awk -v ip="$ip" -v mk="$mask" 'BEGIN{
+          split(ip, o, "."); split(mk, m, ".")
+          bits = 0
+          for (i = 1; i <= 4; i++) {
+            v = m[i] + 0; r = 0
+            for (b = 128; b >= 1; b = int(b/2)) {
+              if (int(v / b) % 2 == 1) { bits++; if (int(o[i] / b) % 2 == 1) r += b }
+            }
+            out[i] = r
+          }
+          printf "%d.%d.%d.%d/%d", out[1], out[2], out[3], out[4], bits
+        }'
+      else
+        printf '%s.0/24' "${ip%.*}"
+      fi
       ;;
     *)
       printf '192.168.1.0/24'
@@ -71,6 +106,9 @@ oc_cfg_path() {
   local c
   c=$(uci_get openclash.config.config_path)
   [ -n "$c" ] && [ -f "$c" ] && { printf '%s' "$c"; return; }
+  [ -f "$OC_CFG_DEFAULT" ] && { printf '%s' "$OC_CFG_DEFAULT"; return; }
+  c=$(ls /etc/openclash/config/*.yaml 2>/dev/null | head -1 || true)
+  [ -n "$c" ] && { printf '%s' "$c"; return; }
   printf '%s' "$OC_CFG_DEFAULT"
 }
 
@@ -196,6 +234,10 @@ ensure_dns_hijack() {
 }
 
 backup_state() {
+  if [ -f "$STATE_DIR/switch_fail_blocked" ] && [ -f "$BACKUP_DIR/mode" ]; then
+    log "preserving last-known-good snapshot while switch_fail_blocked is active"
+    return 0
+  fi
   local cur_mode
   cur_mode=$(detect_mode)
   rm -rf "$BACKUP_DIR"
@@ -245,6 +287,7 @@ apply_awg() {
   uci add_list "dhcp.@dnsmasq[0].server=$dns_srv"
   uci set dhcp.@dnsmasq[0].noresolv='1'
   uci set dhcp.@dnsmasq[0].dns_redirect='1'
+  uci set dhcp.@dnsmasq[0].cachesize='1500'
   uci commit dhcp
 
   "$AWG_INIT" enable >/dev/null 2>&1 || true
@@ -348,6 +391,7 @@ apply_openclash_mode() {
 
   uci -q delete dhcp.@dnsmasq[0].server 2>/dev/null || true
   uci set dhcp.@dnsmasq[0].noresolv='0'
+  uci set dhcp.@dnsmasq[0].cachesize='0'
   uci commit dhcp
 
   uci set openclash.config.enable='1'
@@ -453,6 +497,7 @@ apply_direct() {
 
   uci -q delete dhcp.@dnsmasq[0].server 2>/dev/null || true
   uci set dhcp.@dnsmasq[0].noresolv='0'
+  uci set dhcp.@dnsmasq[0].cachesize='1500'
   uci commit dhcp
 
   touch /tmp/oc-direct.active
@@ -520,6 +565,11 @@ do_rollback_internal() {
       touch /tmp/oc-direct.active
       ;;
   esac
+  if [ -f "$STATE_DIR/switch_fail_blocked" ]; then
+    rm -f "$STATE_DIR/switch_fail_blocked"
+    [ -x "$LG_BIN" ] && "$LG_BIN" switch_allow >/dev/null 2>&1 || true
+    log "cleared temporary fail-closed block after rollback"
+  fi
   [ -x "$LG_BIN" ] && "$LG_BIN" check >/dev/null 2>&1 || true
   log "rollback finished -> actual=$(detect_mode)"
   return 0
@@ -537,7 +587,7 @@ run_switch_worker() {
     exit 1
   fi
 
-  log "switch start tid=$tid $from_mode -> $target (run_mode=$run_mode node=$node)"
+  log "switch start tid=$tid $from_mode -> $target (run_mode=$run_mode node=$(printf '%s' "$node" | tr '\r\n' '  '))"
   write_task "$tid" "$from_mode" "$target" "running" "preflight" 10 "预检目标模式与依赖…" "" false
 
   if [ "$SIMULATE_FAIL_STAGE" = "preflight" ]; then
@@ -567,6 +617,11 @@ run_switch_worker() {
   fi
 
   if [ "$ok" = "1" ]; then
+    if [ -f "$STATE_DIR/switch_fail_blocked" ]; then
+      rm -f "$STATE_DIR/switch_fail_blocked"
+      [ -x "$LG_BIN" ] && "$LG_BIN" switch_allow >/dev/null 2>&1 || true
+      log "cleared temporary fail-closed block after successful switch"
+    fi
     # Ensure LeakGuard daemon is alive in read-only health mode and refresh status immediately
     if [ -x "$LG_INIT" ]; then
       "$LG_INIT" enable >/dev/null 2>&1 || true
@@ -578,15 +633,32 @@ run_switch_worker() {
     exit 0
   fi
 
-  log "switch failed tid=$tid err=$LAST_ERR -> rolling back"
-  write_task "$tid" "$from_mode" "$target" "rolling_back" "rollback" 85 "校验失败，正在自动回滚到 ${from_mode}…" "$LAST_ERR" false
+  log "switch failed tid=$tid err=$LAST_ERR -> fail-closed disconnect (awaiting user rollback decision)"
   local saved_err="$LAST_ERR"
-  if do_rollback_internal; then
-    write_task "$tid" "$from_mode" "$target" "rolled_back" "rolled_back" 100 "切换失败并已自动回滚到 ${from_mode}" "$saved_err" true
+  local blocked_ok=0
+  if [ -x "$LG_BIN" ]; then
+    "$LG_BIN" switch_block >/dev/null 2>&1 && blocked_ok=1 || blocked_ok=0
+  fi
+  touch "$STATE_DIR/switch_fail_blocked"
+  if [ "$blocked_ok" = "1" ]; then
+    write_task "$tid" "$from_mode" "$target" "blocked_awaiting_rollback" "blocked_awaiting_rollback" 100 "切换失败，已自动断开非 allow_ips 设备的外部网络以防泄漏；请选择是否回滚到 ${from_mode}" "$saved_err" false
   else
-    write_task "$tid" "$from_mode" "$target" "failed" "rollback_failed" 100 "切换及回滚均出现异常：$LAST_ERR" "$saved_err" false
+    write_task "$tid" "$from_mode" "$target" "blocked_awaiting_rollback" "blocked_awaiting_rollback" 100 "切换失败（尝试自动断网返回异常，请立即检查防火墙）；请选择是否回滚到 ${from_mode}" "$saved_err" false
   fi
   exit 1
+}
+
+dns_hijack_is_active() {
+  if nft list chain inet fw4 dstnat_lan 2>/dev/null | grep -q 'OCLink-LAN-DNS-Redirect\|dport 53.*redirect'; then
+    return 0
+  fi
+  if nft list chain inet fw4 dstnat 2>/dev/null | grep -q 'OCLink-LAN-DNS-Redirect\|dport 53.*redirect'; then
+    return 0
+  fi
+  if nft list table inet dnsmasq 2>/dev/null | grep -q 'DNSMASQ HIJACK\|dport 53.*redirect'; then
+    return 0
+  fi
+  return 1
 }
 
 cmd_status() {
@@ -609,8 +681,28 @@ cmd_status() {
     latest=$(awg show "$AWG_IF" latest-handshakes 2>/dev/null | awk 'NF>=2 {print $2; exit}')
     case "$latest" in ''|0|*[!0-9]*) hs_age=-1 ;; *) hs_age=$(( $(now_ts) - latest )) ;; esac
     endpoint=$(awg show "$AWG_IF" endpoints 2>/dev/null | awk 'NF>=2 {print $2; exit}')
+    case "$endpoint" in
+      127.0.0.1:*|'')
+        if [ -f "$AWG_CONF" ]; then
+          endpoint=$(awk -F'=' '/^[[:space:]]*Endpoint[[:space:]]*=/{v=substr($0,index($0,"=")+1); gsub(/^[[:space:]]+|[[:space:]]+$/,"",v); print v; exit}' "$AWG_CONF" 2>/dev/null)
+        fi
+        ;;
+    esac
   fi
   awg_name=$(awg_profile_name)
+
+  local awg_trans="direct" awg_fec_run=false awg_u2r_run=false trans_conf
+  trans_conf="$(dirname "$AWG_CONF")/transport.conf"
+  if [ -f "$trans_conf" ]; then
+    awg_trans=$(sed -n 's/^TRANSPORT=//p' "$trans_conf" 2>/dev/null | head -1 | tr -d '\r ')
+    case "$awg_trans" in fec|fec_faketcp) ;; *) awg_trans="direct" ;; esac
+  fi
+  if [ -f "${FEC_PID_FILE:-/var/run/oc-speederv2.pid}" ] && kill -0 "$(cat "${FEC_PID_FILE:-/var/run/oc-speederv2.pid}" 2>/dev/null)" 2>/dev/null; then
+    awg_fec_run=true
+  fi
+  if [ -f "${UDP2RAW_PID_FILE:-/var/run/oc-udp2raw.pid}" ] && kill -0 "$(cat "${UDP2RAW_PID_FILE:-/var/run/oc-udp2raw.pid}" 2>/dev/null)" 2>/dev/null; then
+    awg_u2r_run=true
+  fi
 
   main_sel=""; vps_sel=""; airport_sel=""
   if [ "$oc_up" = "true" ]; then
@@ -621,7 +713,7 @@ cmd_status() {
   en_mode=$(uci_get openclash.config.en_mode)
   dns_servers=$(uci_get dhcp.@dnsmasq[0].server)
   dns_hijack=false
-  nft list table inet fw4 2>/dev/null | grep -q 'OCLink-LAN-DNS-Redirect\|dport 53.*redirect' && dns_hijack=true
+  dns_hijack_is_active && dns_hijack=true
 
   local has_backup=false
   [ -f "$BACKUP_DIR/mode" ] && has_backup=true
@@ -630,8 +722,9 @@ cmd_status() {
   [ -f /tmp/leakguard/status.json ] && lg_json=$(cat /tmp/leakguard/status.json 2>/dev/null || echo "{}")
   case "$lg_json" in \{*\}) ;; *) lg_json="{}" ;; esac
 
-  printf '{"ok":true,"mode":%s,"awg_up":%s,"awg_profile":%s,"awg_endpoint":%s,"awg_handshake_age":%s,"openclash_up":%s,"leakguard_up":%s,"tun_up":%s,"en_mode":%s,"main_select":%s,"vps_select":%s,"airport_select":%s,"dns_servers":%s,"dns_hijack_active":%s,"china_ip_route":%s,"can_rollback":%s,"leakguard":%s}\n' \
+  printf '{"ok":true,"companion_version":"3.0.0","mode":%s,"awg_up":%s,"awg_profile":%s,"awg_endpoint":%s,"awg_handshake_age":%s,"awg_transport":%s,"awg_fec_running":%s,"awg_udp2raw_running":%s,"openclash_up":%s,"leakguard_up":%s,"tun_up":%s,"en_mode":%s,"main_select":%s,"vps_select":%s,"airport_select":%s,"dns_servers":%s,"dns_hijack_active":%s,"china_ip_route":%s,"can_rollback":%s,"leakguard":%s}\n' \
     "$(json_str "$mode")" "$awg_up" "$(json_str "$awg_name")" "$(json_str "$endpoint")" "$(json_int "$hs_age" -1)" \
+    "$(json_str "$awg_trans")" "$awg_fec_run" "$awg_u2r_run" \
     "$oc_up" "$lg_up" "$tun_up" "$(json_str "$en_mode")" \
     "$(json_str "$main_sel")" "$(json_str "$vps_sel")" "$(json_str "$airport_sel")" \
     "$(json_str "$dns_servers")" "$dns_hijack" "$(json_str "$(uci_get openclash.config.china_ip_route)")" \

@@ -19,7 +19,7 @@ jobs:
       - name: Run LeakGuard V2 offline state-machine tests
         run: sh router/test_leakguard.sh
 
-      - name: Run Router Control Suite & 8 R1/R2 mutation self-verifications
+      - name: Run Router Control Suite & 13 R1/R2 mutation self-verifications
         run: sh router/test_router_suite.sh
 
   android-tests-and-mutations:
@@ -51,7 +51,7 @@ jobs:
               failed += int(r.attrib.get("failures", 0))
               errors += int(r.attrib.get("errors", 0))
           print(f"JUnit summary: total={total}, failures={failed}, errors={errors}")
-          assert total >= 41 and failed == 0 and errors == 0
+          assert total >= 50 and failed == 0 and errors == 0
           PY
 
       - name: Run Android R1/R2 mutation self-verification

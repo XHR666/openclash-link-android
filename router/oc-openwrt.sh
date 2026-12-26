@@ -34,14 +34,29 @@ oc_wifi_sections() {
   uci show wireless 2>/dev/null | sed -n 's/^wireless\.\([^.=]*\)=wifi-iface$/\1/p'
 }
 
+oc_dns_hijack_active() {
+  if nft list chain inet fw4 dstnat_lan 2>/dev/null | grep -q 'OCLink-LAN-DNS-Redirect\|dport 53.*redirect'; then
+    return 0
+  fi
+  if nft list chain inet fw4 dstnat 2>/dev/null | grep -q 'OCLink-LAN-DNS-Redirect\|dport 53.*redirect'; then
+    return 0
+  fi
+  if nft list table inet dnsmasq 2>/dev/null | grep -q 'DNSMASQ HIJACK\|dport 53.*redirect'; then
+    return 0
+  fi
+  return 1
+}
+
 openwrt_overview() {
   local hostname model version kernel uptime_s load1 load5 load15
   local mem_total mem_free mem_avail mem_buf mem_cache temp_mc cpu_cores
   local lan_if wan_if lan_ip wan_ip client_cnt
   hostname=$(cat /proc/sys/kernel/hostname 2>/dev/null || echo OpenWrt)
-  model=$(ubus call system board 2>/dev/null | jsonfilter -e '@.model' 2>/dev/null | head -1)
+  local board_json
+  board_json=$(ubus call system board 2>/dev/null || true)
+  model=$(printf '%s' "$board_json" | jsonfilter -e '@.model' 2>/dev/null | head -1)
   [ -n "$model" ] || model=$(cat /tmp/sysinfo/model 2>/dev/null || echo "OpenWrt Router")
-  version=$(ubus call system board 2>/dev/null | jsonfilter -e '@.release.description' 2>/dev/null | head -1)
+  version=$(printf '%s' "$board_json" | jsonfilter -e '@.release.description' 2>/dev/null | head -1)
   [ -n "$version" ] || version=$(sed -n "s/^DISTRIB_DESCRIPTION='\(.*\)'/\1/p" /etc/openwrt_release 2>/dev/null | head -1)
   kernel=$(uname -r 2>/dev/null || echo unknown)
   uptime_s=$(awk '{print int($1)}' /proc/uptime 2>/dev/null || echo 0)
@@ -72,18 +87,25 @@ openwrt_overview() {
     }
   ')
 
-  local cur_cpu prev_cpu cpu_pct2
+  local cur_cpu prev_cpu cpu_pct2 dt_val
   cur_cpu=$(awk 'NR==1 { print ($2+$3+$4+$7+$8), ($2+$3+$4+$5+$6+$7+$8) }' /proc/stat 2>/dev/null || echo "0 0")
   prev_cpu=$(cat /tmp/oc-cpu.prev 2>/dev/null || echo "$cur_cpu")
-  printf '%s\n' "$cur_cpu" > /tmp/oc-cpu.prev 2>/dev/null || true
-  cpu_pct2=$(awk -v c="$cur_cpu" -v p="$prev_cpu" '
-    BEGIN {
-      split(c, nc, " "); split(p, np, " ")
-      dt = nc[2] - np[2]; du = nc[1] - np[1]
-      if (dt > 0 && du >= 0) printf "%d", (du * 100) / dt
-      else printf "0"
-    }
-  ')
+  dt_val=$(awk -v c="$cur_cpu" -v p="$prev_cpu" 'BEGIN { split(c, nc, " "); split(p, np, " "); print (nc[2] - np[2]) }')
+  # Require >= 600 total jiffies (~3s on dual-core) to prevent CGI fork bursts spiking to 70-99%
+  if [ "${dt_val:-0}" -ge 600 ] || [ ! -f /tmp/oc-cpu.last ]; then
+    printf '%s\n' "$cur_cpu" > /tmp/oc-cpu.prev 2>/dev/null || true
+    cpu_pct2=$(awk -v c="$cur_cpu" -v p="$prev_cpu" '
+      BEGIN {
+        split(c, nc, " "); split(p, np, " ")
+        dt = nc[2] - np[2]; du = nc[1] - np[1]
+        if (dt > 0 && du >= 0) printf "%d", (du * 100) / dt
+        else printf "0"
+      }
+    ')
+    printf '%s\n' "$cpu_pct2" > /tmp/oc-cpu.last 2>/dev/null || true
+  else
+    cpu_pct2=$(cat /tmp/oc-cpu.last 2>/dev/null || echo 0)
+  fi
 
   printf '{"ok":true,"hostname":%s,"model":%s,"version":%s,"kernel":%s,"uptime_sec":%s,"load":[%s,%s,%s],"cpu_cores":%s,"cpu_pct":%s,"temp_c":%s,"mem_total_kb":%s,"mem_free_kb":%s,"mem_avail_kb":%s,"mem_buffers_kb":%s,"mem_cached_kb":%s,"lan_ip":%s,"wan_ip":%s,"client_count":%s,"mounts":[%s]}\n' \
     "$(json_str "$hostname")" "$(json_str "$model")" "$(json_str "$version")" "$(json_str "$kernel")" \
@@ -122,15 +144,25 @@ openwrt_interfaces() {
 }
 
 openwrt_clients() {
-  local tmp_sta first exp mac ip host rest band sig rxbr txbr neigh dev
+  local tmp_sta tmp_neigh first exp mac ip host rest band sig rxbr txbr neigh dev freq iface_band
   tmp_sta=$(mktemp /tmp/oc-sta.XXXXXX)
+  tmp_neigh=$(mktemp /tmp/oc-neigh.XXXXXX)
+  ip neigh show 2>/dev/null > "$tmp_neigh" || true
   for dev in $(oc_wifi_ifaces); do
-    iw dev "$dev" station dump 2>/dev/null | awk -v d="$dev" '
-      /^Station / { if (mac != "") print mac "|" d "|" sig "|" rx "|" tx; mac=tolower($2); sig=""; rx=""; tx="" }
+    freq=$(iw dev "$dev" info 2>/dev/null | awk '/channel /{gsub(/[()]/,"",$3); print $3; exit}')
+    if [ -n "$freq" ] && [ "$freq" -ge 5000 ] 2>/dev/null; then
+      iface_band="5G"
+    elif [ -n "$freq" ] && [ "$freq" -ge 2400 ] 2>/dev/null; then
+      iface_band="2.4G"
+    else
+      iface_band="$dev"
+    fi
+    iw dev "$dev" station dump 2>/dev/null | awk -v b="$iface_band" '
+      /^Station / { if (mac != "") print mac "|" b "|" sig "|" rx "|" tx; mac=tolower($2); sig=""; rx=""; tx="" }
       /signal avg:/ { sig=$3 }
       /rx bitrate:/ { rx=$3 " " $4 }
       /tx bitrate:/ { tx=$3 " " $4 }
-      END { if (mac != "") print mac "|" d "|" sig "|" rx "|" tx }
+      END { if (mac != "") print mac "|" b "|" sig "|" rx "|" tx }
     ' >> "$tmp_sta" 2>/dev/null || true
   done
 
@@ -141,24 +173,16 @@ openwrt_clients() {
       [ -n "$ip" ] || continue
       local lmac line
       lmac=$(printf '%s' "$mac" | tr 'A-Z' 'a-z')
-      line=$(grep "^$lmac|" "$tmp_sta" 2>/dev/null | head -1 || true)
+      line=$(grep -F "${lmac}|" "$tmp_sta" 2>/dev/null | head -1 || true)
       band=""; sig=""; rxbr=""; txbr=""
       if [ -n "$line" ]; then
-        local iface freq
-        iface=$(printf '%s' "$line" | cut -d'|' -f2)
-        freq=$(iw dev "$iface" info 2>/dev/null | awk '/channel /{gsub(/[()]/,"",$3); print $3; exit}')
-        if [ -n "$freq" ] && [ "$freq" -ge 5000 ] 2>/dev/null; then
-          band="5G"
-        elif [ -n "$freq" ] && [ "$freq" -ge 2400 ] 2>/dev/null; then
-          band="2.4G"
-        else
-          band="$iface"
-        fi
-        sig=$(printf '%s' "$line" | cut -d'|' -f3)
-        rxbr=$(printf '%s' "$line" | cut -d'|' -f4)
-        txbr=$(printf '%s' "$line" | cut -d'|' -f5)
+        local oldifs="$IFS"
+        IFS='|'
+        set -- $line
+        IFS="$oldifs"
+        band=${2:-}; sig=${3:-}; rxbr=${4:-}; txbr=${5:-}
       fi
-      neigh=$(ip neigh show "$ip" 2>/dev/null | awk '{print $NF; exit}')
+      neigh=$(awk -v target="$ip" '$1 == target {print $NF; exit}' "$tmp_neigh" 2>/dev/null || true)
       [ "$first" -eq 1 ] || printf ','
       first=0
       printf '{"ip":%s,"mac":%s,"host":%s,"expires":%s,"state":%s,"wifi_band":%s,"signal_dbm":%s,"rx_rate":%s,"tx_rate":%s}' \
@@ -167,12 +191,17 @@ openwrt_clients() {
         "$(json_str "$rxbr")" "$(json_str "$txbr")"
     done < /tmp/dhcp.leases
   fi
-  rm -f "$tmp_sta"
+  rm -f "$tmp_sta" "$tmp_neigh"
   printf ']}\n'
 }
 
 openwrt_wifi() {
-  local first sec dev band chan ssid enc disabled ap_if sta_cnt
+  local first sec dev band chan ssid enc disabled ap_if sta_cnt tmp_iw
+  tmp_iw=$(mktemp /tmp/oc-wifi-iw.XXXXXX)
+  iw dev 2>/dev/null | awk '
+    /Interface / { iface=$2 }
+    /ssid / { s=$0; sub(/^[[:space:]]*ssid /, "", s); if (iface != "") print iface "|" s }
+  ' > "$tmp_iw" 2>/dev/null || true
   printf '{"ok":true,"radios":['
   first=1
   for sec in $(oc_wifi_sections); do
@@ -184,6 +213,9 @@ openwrt_wifi() {
     enc=$(uci -q get "wireless.$sec.encryption" 2>/dev/null || true)
     disabled=$(uci -q get "wireless.$sec.disabled" 2>/dev/null || echo 0)
     ap_if=$(uci -q get "wireless.$sec.ifname" 2>/dev/null || true)
+    if [ -z "$ap_if" ] && [ -n "$ssid" ]; then
+      ap_if=$(awk -F'|' -v t="$ssid" '$2 == t { print $1; exit }' "$tmp_iw" 2>/dev/null || true)
+    fi
     if [ -z "$ap_if" ]; then
       local idx
       idx=${dev#radio}
@@ -197,6 +229,7 @@ openwrt_wifi() {
       "$(json_str "$ssid")" "$(json_str "$enc")" "$([ "$disabled" = "1" ] && echo false || echo true)" \
       "$(json_int "$sta_cnt" 0)"
   done
+  rm -f "$tmp_iw"
   printf ']}\n'
 }
 
@@ -210,10 +243,11 @@ openwrt_routing() {
 }
 
 openwrt_firewall() {
-  local defaults zones rules nft_tables
-  defaults=$(uci show firewall.@defaults[0] 2>/dev/null)
-  zones=$(uci show firewall 2>/dev/null | grep -E 'firewall\.(@zone|awg)[^=]*\.(name|network|device|input|output|forward|masq|mtu_fix)=')
-  rules=$(uci show firewall 2>/dev/null | grep -E 'firewall\.(@rule|@redirect|oclink)[^=]*\.(name|src|dest|proto|dest_port|src_dport|target)=')
+  local all_fw defaults zones rules nft_tables
+  all_fw=$(uci show firewall 2>/dev/null || true)
+  defaults=$(printf '%s\n' "$all_fw" | grep '^firewall\.@defaults\[0\]')
+  zones=$(printf '%s\n' "$all_fw" | grep -E 'firewall\.(@zone|awg)[^=]*\.(name|network|device|input|output|forward|masq|mtu_fix)=')
+  rules=$(printf '%s\n' "$all_fw" | grep -E 'firewall\.(@rule|@redirect|oclink)[^=]*\.(name|src|dest|proto|dest_port|src_dport|target)=')
   nft_tables=$(nft list tables 2>/dev/null || true)
   printf '{"ok":true,"defaults":%s,"zones":%s,"rules":%s,"nft_tables":%s}\n' \
     "$(json_str "$defaults")" "$(json_str "$zones")" "$(json_str "$rules")" "$(json_str "$nft_tables")"
@@ -227,7 +261,7 @@ openwrt_dns() {
   filter_aaaa=$(uci -q get dhcp.@dnsmasq[0].filter_aaaa 2>/dev/null || echo 0)
   cachesize=$(uci -q get dhcp.@dnsmasq[0].cachesize 2>/dev/null || echo 0)
   fw_hijack=false
-  nft list table inet fw4 2>/dev/null | grep -q 'OCLink-LAN-DNS-Redirect\|dport 53.*redirect' && fw_hijack=true
+  oc_dns_hijack_active && fw_hijack=true
   printf '{"ok":true,"servers":%s,"noresolv":%s,"uci_dns_redirect":%s,"fw_dns_hijack":%s,"filter_aaaa":%s,"cachesize":%s}\n' \
     "$(json_str "$servers")" "$(json_bool "$noresolv")" "$(json_bool "$redirect_opt")" \
     "$fw_hijack" "$(json_bool "$filter_aaaa")" "$(json_int "$cachesize" 0)"
@@ -247,7 +281,7 @@ openwrt_kernel_get() {
   fc=$(uci -q get firewall.@defaults[0].fullcone 2>/dev/null || echo 0)
   syn_fl=$(uci -q get firewall.@defaults[0].syn_flood 2>/dev/null || echo 1)
   dns_hijack=false
-  nft list table inet fw4 2>/dev/null | grep -q 'OCLink-LAN-DNS-Redirect\|dport 53.*redirect' && dns_hijack=true
+  oc_dns_hijack_active && dns_hijack=true
 
   # 2. Linux Sysctl / Network Stack
   local tcp_cc tcp_avail qdisc ct_max ct_cnt ip_fwd
@@ -447,10 +481,19 @@ EOF
     awg_if=$(oc_awg_if)
     ip link show "$awg_if" >/dev/null 2>&1 && ip link set dev "$awg_if" mtu "$v" 2>/dev/null || true
     if [ -f /etc/awg/active.meta ]; then
-      sed -i "s/^MTU=.*/MTU=$v/" /etc/awg/active.meta 2>/dev/null || true
+      if grep -q '^MTU=' /etc/awg/active.meta 2>/dev/null; then
+        sed -i "s/^MTU=.*/MTU=$v/" /etc/awg/active.meta 2>/dev/null || true
+      else
+        printf 'MTU=%s\n' "$v" >> /etc/awg/active.meta 2>/dev/null || true
+      fi
       active_name=$(sed -n 's/^NAME=//p' /etc/awg/active.meta 2>/dev/null | head -1)
-      [ -n "$active_name" ] && [ -f "/etc/awg/profiles/$active_name.meta" ] && \
-        sed -i "s/^MTU=.*/MTU=$v/" "/etc/awg/profiles/$active_name.meta" 2>/dev/null || true
+      if [ -n "$active_name" ] && [ -f "/etc/awg/profiles/$active_name.meta" ]; then
+        if grep -q '^MTU=' "/etc/awg/profiles/$active_name.meta" 2>/dev/null; then
+          sed -i "s/^MTU=.*/MTU=$v/" "/etc/awg/profiles/$active_name.meta" 2>/dev/null || true
+        else
+          printf 'MTU=%s\n' "$v" >> "/etc/awg/profiles/$active_name.meta" 2>/dev/null || true
+        fi
+      fi
     fi
   fi
 
@@ -484,6 +527,12 @@ EOF
     case "$v" in ''|*[!0-9]*) rm -f "$tmp"; json_err "cachesize 必须为整数" "BAD_CACHESIZE"; return 1 ;; esac
     [ "$v" -le 10000 ] || { rm -f "$tmp"; json_err "cachesize 不能超过 10000" "BAD_CACHESIZE"; return 1; }
     uci set "dhcp.@dnsmasq[0].cachesize=$v"; dm_changed=1
+  fi
+  v=$(jg '@.dnsmasq.min_cache_ttl')
+  if [ -n "$v" ]; then
+    case "$v" in ''|*[!0-9]*) rm -f "$tmp"; json_err "min_cache_ttl 必须为整数" "BAD_MIN_TTL"; return 1 ;; esac
+    [ "$v" -le 3600 ] || { rm -f "$tmp"; json_err "min_cache_ttl 不能超过 3600 秒" "BAD_MIN_TTL"; return 1; }
+    uci set "dhcp.@dnsmasq[0].min_cache_ttl=$v"; dm_changed=1
   fi
 
   local apply_oc
@@ -560,34 +609,42 @@ openwrt_logs() {
 
 openwrt_processes() {
   local raw
-  raw=$(ps w 2>/dev/null | head -45 | redact_secrets)
+  raw=$(ps w 2>/dev/null | head -45 | redact_secrets | redact_process_urls)
   printf '{"ok":true,"processes":%s}\n' "$(json_str "$raw")"
 }
 
 openwrt_packages() {
-  local kw raw cnt
+  local kw raw cnt tmp_pkg
   kw=$(printf '%s' "${1:-}" | tr -cd 'A-Za-z0-9._-' | cut -c1-32)
+  tmp_pkg=$(mktemp /tmp/oc-pkgs.XXXXXX)
   if command -v apk >/dev/null 2>&1; then
-    if [ -n "$kw" ]; then
-      raw=$(apk info 2>/dev/null | grep -iF -- "$kw" | head -80)
-    else
-      raw=$(apk info 2>/dev/null | head -80)
-    fi
-    cnt=$(apk info 2>/dev/null | wc -l | tr -d ' ')
+    apk info 2>/dev/null > "$tmp_pkg" || true
   else
-    if [ -n "$kw" ]; then
-      raw=$(opkg list-installed 2>/dev/null | grep -iF -- "$kw" | head -80)
-    else
-      raw=$(opkg list-installed 2>/dev/null | head -80)
-    fi
-    cnt=$(opkg list-installed 2>/dev/null | wc -l | tr -d ' ')
+    opkg list-installed 2>/dev/null > "$tmp_pkg" || true
   fi
+  cnt=$(wc -l < "$tmp_pkg" 2>/dev/null | tr -d ' ')
+  if [ -n "$kw" ]; then
+    raw=$(grep -iF -- "$kw" "$tmp_pkg" 2>/dev/null | head -80)
+  else
+    raw=$(head -80 "$tmp_pkg" 2>/dev/null)
+  fi
+  rm -f "$tmp_pkg"
   printf '{"ok":true,"total":%s,"packages":%s}\n' "$(json_int "$cnt" 0)" "$(json_str "$raw")"
 }
 
+oc_resolve_backup_dir() {
+  if [ -n "${OC_BACKUP_DIR:-}" ]; then
+    printf '%s' "$OC_BACKUP_DIR"
+  elif [ -d /mnt/data ]; then
+    printf '/mnt/data/backups'
+  else
+    printf '/etc/oclink-backups'
+  fi
+}
+
 openwrt_backups() {
-  local bdir=${OC_BACKUP_DIR:-/mnt/data/backups} first f name size mtime
-  [ -d "$bdir" ] || bdir="/tmp/oclink-backups"
+  local bdir first f name size mtime
+  bdir=$(oc_resolve_backup_dir)
   printf '{"ok":true,"dir":%s,"backups":[' "$(json_str "$bdir")"
   first=1
   if [ -d "$bdir" ]; then
@@ -605,27 +662,33 @@ openwrt_backups() {
 }
 
 openwrt_backup_create() {
-  local bdir=${OC_BACKUP_DIR:-/mnt/data/backups} ts file md5 size
-  [ -d /mnt/data ] || bdir="/tmp/oclink-backups"
+  local bdir ts file md5 size paths p
+  bdir=$(oc_resolve_backup_dir)
   mkdir -p "$bdir"
+  chmod 700 "$bdir" 2>/dev/null || true
   ts=$(date +%Y%m%d-%H%M%S)
   file="$bdir/manual-$ts.tgz"
-  if ! tar czf "$file" \
-    /etc/config /etc/openclash/config /etc/openclash/vps-nodes.yaml /etc/openclash/proxy_provider \
-    /etc/leakguard.conf /etc/leakguard.token /etc/leakguard /etc/awg 2>/dev/null; then
-    # Fallback when optional paths (e.g. /etc/openclash/vps-nodes.yaml) don't exist yet
-    tar czf "$file" /etc/config /etc/leakguard.conf /etc/leakguard.token /etc/leakguard /etc/awg 2>/dev/null || {
-      rm -f "$file"
-      json_err "创建备份失败（请检查磁盘空间）" "BACKUP_FAILED"
-      return 1
-    }
+  paths=""
+  for p in /etc/config /etc/openclash/config /etc/openclash/vps-nodes.yaml /etc/openclash/proxy_provider \
+    /etc/openclash/airports /etc/leakguard.conf /etc/leakguard.token /etc/leakguard /etc/awg; do
+    [ -e "$p" ] && paths="$paths $p"
+  done
+  if [ -z "$paths" ]; then
+    json_err "没有找到可备份的配置路径" "BACKUP_FAILED"
+    return 1
+  fi
+  # shellcheck disable=SC2086
+  if ! tar czf "$file" $paths 2>/dev/null; then
+    rm -f "$file"
+    json_err "创建备份失败（请检查磁盘空间）" "BACKUP_FAILED"
+    return 1
   fi
   chmod 600 "$file"
   [ -s "$file" ] || { rm -f "$file"; json_err "创建备份失败" "BACKUP_FAILED"; return 1; }
   md5=$(md5sum "$file" | awk '{print $1}')
   size=$(wc -c < "$file" | tr -d ' ')
-  printf '{"ok":true,"name":%s,"size":%s,"md5":%s}\n' \
-    "$(json_str "manual-$ts.tgz")" "$(json_int "$size" 0)" "$(json_str "$md5")"
+  printf '{"ok":true,"name":%s,"dir":%s,"size":%s,"md5":%s}\n' \
+    "$(json_str "manual-$ts.tgz")" "$(json_str "$bdir")" "$(json_int "$size" 0)" "$(json_str "$md5")"
 }
 
 openwrt_service_action() {

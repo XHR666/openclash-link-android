@@ -101,6 +101,7 @@ fun KernelConfigScreen(state: AppStateHolder, onBack: () -> Unit) {
         var dmFilterAaaa by remember(cfg.dnsmasq.filterAaaa) { mutableStateOf(cfg.dnsmasq.filterAaaa) }
         var dmRebind by remember(cfg.dnsmasq.rebindProtection) { mutableStateOf(cfg.dnsmasq.rebindProtection) }
         var dmCache by remember(cfg.dnsmasq.cachesize) { mutableStateOf(cfg.dnsmasq.cachesize.toString()) }
+        var dmMinTtl by remember(cfg.dnsmasq.minCacheTtl) { mutableStateOf(cfg.dnsmasq.minCacheTtl.toString()) }
 
         LazyColumn(
             verticalArrangement = Arrangement.spacedBy(p.sectionGap),
@@ -461,7 +462,7 @@ fun KernelConfigScreen(state: AppStateHolder, onBack: () -> Unit) {
                     MetricKvRow("noresolv / dns_redirect", "${if (dm.noresolv) "开启" else "关闭"}  /  ${if (dm.dnsRedirect) "开启" else "关闭"}")
                     ToggleSettingRow(
                         title = "过滤 IPv6 AAAA 记录 (filter_aaaa)",
-                        subtitle = "当无 IPv6 代理出口时开启可显著降低双栈回落延迟",
+                        subtitle = "纯 IPv4 隧道无 IPv6 出口时强烈建议开启，避免 Android/Google 应用先连不可达 IPv6 导致报错或慢回落",
                         checked = dmFilterAaaa,
                         onCheckedChange = { dmFilterAaaa = it }
                     )
@@ -472,29 +473,55 @@ fun KernelConfigScreen(state: AppStateHolder, onBack: () -> Unit) {
                         onCheckedChange = { dmRebind = it }
                     )
                     Spacer(Modifier.height(6.dp))
+                    Text("最小缓存 TTL (min_cache_ttl，过高如 3600s 易缓存过期 Google/CDN IP，推荐 0 或 60)", style = MaterialTheme.typography.labelSmall, color = p.inkMuted)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 6.dp)
+                    ) {
+                        listOf(0 to "0s (遵循上游)", 60 to "60s (推荐)", 300 to "300s", 3600 to "3600s").forEach { (sec, lbl) ->
+                            FilterChip(
+                                selected = dmMinTtl == sec.toString(),
+                                onClick = { dmMinTtl = sec.toString() },
+                                label = { SingleLineLabel(lbl) }
+                            )
+                        }
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         OutlinedTextField(
                             value = dmCache,
                             onValueChange = { dmCache = it.filter(Char::isDigit).take(5) },
-                            label = { Text("DNS 缓存条数 (0=禁用/交由上游)") },
+                            label = { Text("缓存条数 (0–10000)") },
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )
-                        Button(
-                            contentPadding = CompactButtonPadding,
-                            enabled = !state.kernelConfigBusy,
-                            onClick = {
-                                val cs = dmCache.toIntOrNull()?.coerceIn(0, 10000) ?: 0
-                                dmCache = cs.toString()
-                                val body = JSONObject().put("dnsmasq", JSONObject().apply {
-                                    put("filter_aaaa", dmFilterAaaa)
-                                    put("rebind_protection", dmRebind)
-                                    put("cachesize", cs)
-                                })
-                                pendingConfirm = "保存 Dnsmasq 配置并重启解析服务" to body
-                            }
-                        ) { SingleLineLabel("保存 DNS") }
+                        OutlinedTextField(
+                            value = dmMinTtl,
+                            onValueChange = { dmMinTtl = it.filter(Char::isDigit).take(4) },
+                            label = { Text("最小 TTL (0–3600s)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
                     }
+                    Spacer(Modifier.height(8.dp))
+                    Button(
+                        contentPadding = CompactButtonPadding,
+                        enabled = !state.kernelConfigBusy,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            val cs = dmCache.toIntOrNull()?.coerceIn(0, 10000) ?: 0
+                            val ttl = dmMinTtl.toIntOrNull()?.coerceIn(0, 3600) ?: 60
+                            dmCache = cs.toString()
+                            dmMinTtl = ttl.toString()
+                            val body = JSONObject().put("dnsmasq", JSONObject().apply {
+                                put("filter_aaaa", dmFilterAaaa)
+                                put("rebind_protection", dmRebind)
+                                put("cachesize", cs)
+                                put("min_cache_ttl", ttl)
+                            })
+                            pendingConfirm = "保存 Dnsmasq 配置（filter_aaaa=$dmFilterAaaa, cache=$cs, min_ttl=${ttl}s）并重启解析服务" to body
+                        }
+                    ) { SingleLineLabel("保存 DNS 配置并重启 Dnsmasq") }
                 }
             }
         }

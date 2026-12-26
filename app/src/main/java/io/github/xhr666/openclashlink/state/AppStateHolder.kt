@@ -12,6 +12,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.github.xhr666.openclashlink.*
 import io.github.xhr666.openclashlink.data.*
+import io.github.xhr666.openclashlink.ssh.*
 import io.github.xhr666.openclashlink.ui.theme.AppPrefs
 import io.github.xhr666.openclashlink.ui.theme.AppearanceSettings
 import kotlinx.coroutines.*
@@ -39,6 +40,25 @@ class AppStateHolder(private val appContext: Context) {
     var showProfilesScreen by mutableStateOf(activeProfile == null)
     var showSettingsScreen by mutableStateOf(false)
     var showKernelConfigScreen by mutableStateOf(false)
+    var showSshScreen by mutableStateOf(false)
+
+    // Biometric-protected SSH Terminal Engine (Router LAN/WAN + VPS)
+    private val sshClient = SshClientManager()
+    private val sshGate = SshExecutionGate()
+    private var sshExecJob: Job? = null
+    var sshHosts by mutableStateOf<List<SshHostConfig>>(SshVault.loadHosts(appContext))
+    var sshSelectedHostId by mutableStateOf<String?>(sshHosts.firstOrNull()?.id)
+    var sshConnectedHostId by mutableStateOf<String?>(null)
+    var sshConnectedEndpoint by mutableStateOf("")
+    var sshConnectedRoute by mutableStateOf("")
+    var sshConnecting by mutableStateOf(false)
+    var sshRunning by mutableStateOf(false)
+    var sshCommandInput by mutableStateOf("")
+    val sshRecords = mutableStateListOf<SshCommandRecord>()
+    var sshPendingCommandConfirm by mutableStateOf<PendingSshCommandConfirm?>(null)
+    var sshHostKeyPrompt by mutableStateOf<SshHostKeyPrompt?>(null)
+    var sshError by mutableStateOf("")
+    var sshNotice by mutableStateOf("")
 
     // Feedback state machine (re-entry safe)
     private val feedbackEngine = ActionFeedback()
@@ -101,10 +121,12 @@ class AppStateHolder(private val appContext: Context) {
     var showGuardListDialog by mutableStateOf(false)
     var showAclDialog by mutableStateOf(false)
 
-    // Style B tab load/invalidation tracking (prevents 9-way CGI CPU bursts while keeping settings synced)
+    // Style A & B lazy-load tracking (prevents unnecessary CGI bursts on router CPU)
     private val wrtLoadedTabs = mutableSetOf<Int>()
     private val wrtDirtyTabs = mutableSetOf<Int>()
     private val wrtTabLoading = mutableSetOf<Int>()
+    private var styleAChannelsLoaded = false
+    private var styleAChannelsLoading = false
 
     // In-app GitHub Releases updater state
     var updateChannel by mutableStateOf(UpdateChannel.fromKey(AppPrefs.getUpdateChannel(appContext)))
@@ -120,8 +142,8 @@ class AppStateHolder(private val appContext: Context) {
 
     private fun readAppVersion(): String =
         runCatching {
-            appContext.packageManager.getPackageInfo(appContext.packageName, 0).versionName ?: "3.0.0"
-        }.getOrDefault("3.0.0")
+            appContext.packageManager.getPackageInfo(appContext.packageName, 0).versionName ?: "3.1.0"
+        }.getOrDefault("3.1.0")
 
     private var pollJob: Job? = null
 
@@ -154,8 +176,22 @@ class AppStateHolder(private val appContext: Context) {
         if (style == AppStyle.OPENWRT) {
             ensureOpenWrtTabLoaded(styleBTab)
         } else if (activeProfile != null) {
-            scope.launch {
-                runCatching { withContext(Dispatchers.IO) { api().modeGet() } }.getOrNull()?.let { applyModeStatus(it) }
+            if (!styleAChannelsLoaded && !styleAChannelsLoading) {
+                styleAChannelsLoading = true
+                scope.launch {
+                    try {
+                        val ms = withContext(Dispatchers.IO) { api().modeGet() }
+                        applyModeStatus(ms)
+                        loadStyleAChannelsInternal(ms)
+                    } catch (_: Exception) {
+                    } finally {
+                        styleAChannelsLoading = false
+                    }
+                }
+            } else if (SystemClock.elapsedRealtime() - modeStatusSyncedAtElapsedMs > 2_500L) {
+                scope.launch {
+                    runCatching { withContext(Dispatchers.IO) { api().modeGet() } }.getOrNull()?.let { applyModeStatus(it) }
+                }
             }
         }
     }
@@ -221,6 +257,8 @@ class AppStateHolder(private val appContext: Context) {
         wrtLoadedTabs.clear()
         wrtDirtyTabs.clear()
         wrtTabLoading.clear()
+        styleAChannelsLoaded = false
+        styleAChannelsLoading = false
     }
 
     fun selectProfile(profile: Profile) {
@@ -284,7 +322,7 @@ class AppStateHolder(private val appContext: Context) {
         pollJob?.cancel()
         pollJob = scope.launch {
             while (isActive) {
-                if (activeProfile != null && !showProfilesScreen) {
+                if (activeProfile != null && !showProfilesScreen && !showSshScreen) {
                     try {
                         val ms = withContext(Dispatchers.IO) { api().modeGet() }
                         applyModeStatus(ms)
@@ -298,7 +336,7 @@ class AppStateHolder(private val appContext: Context) {
                         // Silent background telemetry miss; user-initiated refresh shows explicit error
                     }
                 }
-                delay(4_000)
+                delay(6_000)
             }
         }
     }
@@ -325,27 +363,11 @@ class AppStateHolder(private val appContext: Context) {
                 val cfg = withContext(Dispatchers.IO) { runCatching { api().lgConfigGet() }.getOrNull() }
                 if (cfg != null) lgConfig = cfg
 
-                // Load channels, guard lists & nodes in parallel
-                val awgDef = async(Dispatchers.IO) { runCatching { api().awgProfileList() }.getOrNull() }
-                val transDef = async(Dispatchers.IO) { runCatching { api().awgTransportGet() }.getOrNull() }
-                val apDef = async(Dispatchers.IO) { runCatching { api().airportList() }.getOrNull() }
-                val vpsDef = async(Dispatchers.IO) { runCatching { api().vpsGet() }.getOrNull() }
-                val cfgListDef = async(Dispatchers.IO) { runCatching { api().configList() }.getOrNull() }
-                val guardDef = async(Dispatchers.IO) { runCatching { api().lgGet() }.getOrNull() }
-                val groupsDef = async(Dispatchers.IO) {
-                    if (ms.openclashUp) runCatching { RouterApiParsers.parseProxyGroups(clash().proxies()) }.getOrNull()
-                    else emptyList()
-                }
-                awgDef.await()?.let { awgProfiles = it }
-                transDef.await()?.let { awgTransportStatus = it }
-                apDef.await()?.let { airportList = it }
-                vpsDef.await()?.let { vpsProvider = it }
-                cfgListDef.await()?.let { routerConfigs = it }
-                guardDef.await()?.let { guardListState = it }
-                groupsDef.await()?.let { clashGroups = it }
-
                 if (currentStyle == AppStyle.OPENWRT) {
-                    refreshOpenWrtTabInternal(styleBTab)
+                    // Style B cold start: load ONLY active OpenWrt tab; defer Style A channel CGIs until Style A is opened
+                    refreshOpenWrtTabInternal(styleBTab, skipModeGet = true)
+                } else {
+                    loadStyleAChannelsInternal(ms)
                 }
                 feedbackEngine.finish("refresh", true, "已同步实时状态（${ms.mode.label}）")
                 publishFeedback()
@@ -356,6 +378,27 @@ class AppStateHolder(private val appContext: Context) {
                 loadingWorkspace = false
             }
         }
+    }
+
+    private suspend fun loadStyleAChannelsInternal(ms: ModeStatus) = coroutineScope {
+        val awgDef = async(Dispatchers.IO) { runCatching { api().awgProfileList() }.getOrNull() }
+        val transDef = async(Dispatchers.IO) { runCatching { api().awgTransportGet() }.getOrNull() }
+        val apDef = async(Dispatchers.IO) { runCatching { api().airportList() }.getOrNull() }
+        val vpsDef = async(Dispatchers.IO) { runCatching { api().vpsGet() }.getOrNull() }
+        val cfgListDef = async(Dispatchers.IO) { runCatching { api().configList() }.getOrNull() }
+        val guardDef = async(Dispatchers.IO) { runCatching { api().lgGet() }.getOrNull() }
+        val groupsDef = async(Dispatchers.IO) {
+            if (ms.openclashUp) runCatching { RouterApiParsers.parseProxyGroups(clash().proxies()) }.getOrNull()
+            else emptyList()
+        }
+        awgDef.await()?.let { awgProfiles = it }
+        transDef.await()?.let { awgTransportStatus = it }
+        apDef.await()?.let { airportList = it }
+        vpsDef.await()?.let { vpsProvider = it }
+        cfgListDef.await()?.let { routerConfigs = it }
+        guardDef.await()?.let { guardListState = it }
+        groupsDef.await()?.let { clashGroups = it }
+        styleAChannelsLoaded = true
     }
 
     // ---- Mode Switching (Async Task + Real Read-Back + Rollback) ----
@@ -1355,9 +1398,15 @@ class AppStateHolder(private val appContext: Context) {
         }
     }
 
-    private suspend fun refreshOpenWrtTabInternal(tab: Int, forcePackages: Boolean = false) {
-        // Keep Style A/B mode header synced with 1 lightweight call, then run ONLY active tab's CGI calls paced sequentially
-        runCatching { withContext(Dispatchers.IO) { api().modeGet() } }.getOrNull()?.let { applyModeStatus(it) }
+    private suspend fun refreshOpenWrtTabInternal(
+        tab: Int,
+        forcePackages: Boolean = false,
+        skipModeGet: Boolean = false
+    ) {
+        // Keep Style A/B mode header synced while avoiding duplicate mode_get calls within 2.5s
+        if (!skipModeGet && (SystemClock.elapsedRealtime() - modeStatusSyncedAtElapsedMs > 2_500L)) {
+            runCatching { withContext(Dispatchers.IO) { api().modeGet() } }.getOrNull()?.let { applyModeStatus(it) }
+        }
         when (tab) {
             0 -> {
                 wrtOverview = withContext(Dispatchers.IO) { api().routerOverview() }
@@ -1551,8 +1600,297 @@ class AppStateHolder(private val appContext: Context) {
         }
     }
 
+    // ---- Biometric-Protected SSH Terminal (Router LAN/WAN + VPS) ----
+
+    fun openSshScreen(preferredType: SshHostType? = null) {
+        sshHosts = SshVault.loadHosts(appContext)
+        if (preferredType != null) {
+            val match = sshHosts.firstOrNull { it.type == preferredType }
+            if (match != null) sshSelectedHostId = match.id
+        }
+        if (sshSelectedHostId == null || sshHosts.none { it.id == sshSelectedHostId }) {
+            sshSelectedHostId = sshHosts.firstOrNull()?.id
+        }
+        if (sshConnectedHostId != null && !sshClient.isConnected) {
+            sshConnectedHostId = null
+            sshConnectedEndpoint = ""
+            sshConnectedRoute = ""
+        }
+        showSshScreen = true
+    }
+
+    fun selectSshHost(hostId: String) {
+        sshSelectedHostId = hostId
+        sshError = ""
+    }
+
+    fun buildRouterSshDraftFromActiveProfile(): SshHostConfig {
+        val prof = activeProfile
+        val lanFromUrl = prof?.controlUrl?.let {
+            runCatching { android.net.Uri.parse(it).host.orEmpty() }.getOrDefault("")
+        }.orEmpty()
+        val lanHost = wrtOverview?.lanIp?.takeIf { it.isNotBlank() } ?: lanFromUrl
+        val wanHost = wrtOverview?.wanIp?.takeIf { it.isNotBlank() } ?: ""
+        return SshHostConfig(
+            name = prof?.name?.takeIf { it.isNotBlank() }?.let { "$it (SSH)" } ?: "OpenWrt 路由器",
+            type = SshHostType.ROUTER,
+            host = lanHost,
+            port = 22,
+            wanHost = wanHost,
+            wanPort = 22,
+            username = "root",
+            authType = SshAuthType.PASSWORD,
+            routePolicy = SshRoutePolicy.AUTO_LAN_FIRST
+        )
+    }
+
+    fun saveSshHost(config: SshHostConfig, newSecret: String?, newPassphrase: String?) {
+        if (sshConnectedHostId == config.id) {
+            disconnectSsh(silent = true)
+        }
+        sshHosts = SshVault.upsertHost(appContext, config, newSecret, newPassphrase)
+        sshSelectedHostId = config.id
+        sshError = ""
+        sshNotice = "已保存主机「${config.name.ifBlank { config.host }}」（凭据由 Android Keystore AES-256 加密存储）"
+    }
+
+    fun deleteSshHost(hostId: String) {
+        if (sshConnectedHostId == hostId) {
+            disconnectSsh(silent = true)
+        }
+        sshHosts = SshVault.deleteHost(appContext, hostId)
+        if (sshSelectedHostId == hostId) {
+            sshSelectedHostId = sshHosts.firstOrNull()?.id
+        }
+        sshError = ""
+        sshNotice = "已删除 SSH 主机及其加密凭据"
+    }
+
+    fun oneTapSshLogin(
+        hostId: String,
+        proof: BiometricAuthProof?,
+        overridePolicy: SshRoutePolicy? = null,
+        acceptFingerprint: String? = null
+    ) {
+        if (sshConnecting || sshRunning) return
+        val gate = sshGate.verifyLoginProof(hostId, proof)
+        if (gate.isFailure) {
+            sshError = gate.exceptionOrNull()?.message ?: "生物识别校验未通过"
+            return
+        }
+        val host = sshHosts.firstOrNull { it.id == hostId }
+        if (host == null) {
+            sshError = "未找到对应的 SSH 主机配置"
+            return
+        }
+        sshSelectedHostId = hostId
+        sshError = ""
+        sshNotice = ""
+        sshHostKeyPrompt = null
+        sshPendingCommandConfirm = null
+        sshConnecting = true
+
+        scope.launch {
+            try {
+                val (secret, passphrase) = withContext(Dispatchers.IO) {
+                    SshVault.readSecret(appContext, hostId) to SshVault.readPassphrase(appContext, hostId)
+                }
+                if (secret.isNullOrBlank()) {
+                    sshConnecting = false
+                    sshError = "未读取到已加密的登录凭据，请编辑主机重新填写密码或私钥"
+                    return@launch
+                }
+                val outcome = withContext(Dispatchers.IO) {
+                    sshClient.connect(
+                        config = host,
+                        secret = secret,
+                        passphrase = passphrase,
+                        overridePolicy = overridePolicy,
+                        acceptFingerprint = acceptFingerprint
+                    )
+                }
+                when (outcome) {
+                    is SshClientManager.ConnectOutcome.Connected -> {
+                        sshHosts = SshVault.updateFingerprintAndStats(
+                            ctx = appContext,
+                            hostId = hostId,
+                            fingerprint = outcome.fingerprint.takeIf { it.isNotBlank() },
+                            lastRoute = outcome.routeLabel,
+                            lastConnected = System.currentTimeMillis()
+                        )
+                        sshConnectedHostId = outcome.hostId
+                        sshConnectedEndpoint = outcome.endpointDisplay
+                        sshConnectedRoute = outcome.routeLabel
+                        sshNotice = outcome.fallbackNotice.ifBlank {
+                            "一键登录成功：${outcome.endpointDisplay}（${outcome.routeLabel}）"
+                        }
+                    }
+                    is SshClientManager.ConnectOutcome.HostKeyPromptRequired -> {
+                        sshConnectedHostId = null
+                        sshConnectedEndpoint = ""
+                        sshConnectedRoute = ""
+                        sshHostKeyPrompt = outcome.prompt
+                    }
+                    is SshClientManager.ConnectOutcome.Failed -> {
+                        sshConnectedHostId = null
+                        sshConnectedEndpoint = ""
+                        sshConnectedRoute = ""
+                        sshError = outcome.message
+                    }
+                }
+            } catch (e: Exception) {
+                sshConnectedHostId = null
+                sshConnectedEndpoint = ""
+                sshConnectedRoute = ""
+                sshError = "SSH 登录异常：${friendlyError(e)}"
+            } finally {
+                sshConnecting = false
+            }
+        }
+    }
+
+    fun dismissSshHostKeyPrompt() {
+        sshHostKeyPrompt = null
+    }
+
+    fun requestSshCommandPreview(rawCommand: String = sshCommandInput) {
+        if (sshRunning) {
+            sshError = "当前已有命令正在执行，请等待完成或先点击中断"
+            return
+        }
+        val activeId = sshConnectedHostId
+        if (activeId.isNullOrBlank() || !sshClient.isConnected) {
+            sshConnectedHostId = null
+            sshConnectedEndpoint = ""
+            sshConnectedRoute = ""
+            sshError = "SSH 会话未连接或已断开，请先完成指纹一键登录"
+            return
+        }
+        val assessment = SshCommandGuard.assess(rawCommand)
+        if (!assessment.valid) {
+            sshError = assessment.error
+            return
+        }
+        val host = sshHosts.firstOrNull { it.id == activeId }
+        sshError = ""
+        sshPendingCommandConfirm = PendingSshCommandConfirm(
+            hostId = activeId,
+            hostName = host?.name?.ifBlank { host.host } ?: sshConnectedEndpoint,
+            endpointDisplay = sshConnectedEndpoint,
+            routeLabel = sshConnectedRoute,
+            command = assessment.normalizedCommand,
+            highRisk = assessment.highRisk,
+            riskReason = assessment.riskReason
+        )
+    }
+
+    fun dismissSshCommandPreview() {
+        sshPendingCommandConfirm = null
+    }
+
+    fun executeConfirmedSshCommand(proof: BiometricAuthProof?) {
+        if (sshRunning) return
+        val preview = sshPendingCommandConfirm
+        val gate = sshGate.verifyCommandProof(sshConnectedHostId, preview, proof)
+        if (gate.isFailure) {
+            sshError = gate.exceptionOrNull()?.message ?: "命令执行认证未通过"
+            return
+        }
+        val cmd = gate.getOrThrow()
+        val hostName = preview?.hostName.orEmpty()
+        val routeLabel = preview?.routeLabel.orEmpty()
+        sshPendingCommandConfirm = null
+        sshError = ""
+        sshNotice = ""
+        sshRunning = true
+
+        val rec = SshCommandRecord(
+            hostName = hostName,
+            routeLabel = routeLabel,
+            command = cmd,
+            output = "",
+            exitCode = null,
+            running = true
+        )
+        sshRecords.add(0, rec)
+        while (sshRecords.size > 30) sshRecords.removeAt(sshRecords.lastIndex)
+
+        sshExecJob = scope.launch {
+            var lastUiUpdateMs = 0L
+            try {
+                val res = withContext(Dispatchers.IO) {
+                    sshClient.execute(cmd) { partial ->
+                        val now = SystemClock.elapsedRealtime()
+                        if (now - lastUiUpdateMs >= 80L) {
+                            lastUiUpdateMs = now
+                            scope.launch(Dispatchers.Main.immediate) {
+                                val idx = sshRecords.indexOfFirst { it.id == rec.id }
+                                if (idx >= 0) sshRecords[idx] = sshRecords[idx].copy(output = partial)
+                            }
+                        }
+                    }
+                }
+                val idx = sshRecords.indexOfFirst { it.id == rec.id }
+                if (idx >= 0) {
+                    sshRecords[idx] = sshRecords[idx].copy(
+                        output = res.output,
+                        exitCode = res.exitCode,
+                        running = false
+                    )
+                }
+                sshNotice = when {
+                    res.cancelled -> "命令已中断"
+                    res.exitCode == 0 -> "命令执行完成（exit 0）"
+                    else -> "命令执行完成（exit ${res.exitCode ?: "?"}）"
+                }
+            } catch (e: Exception) {
+                val msg = friendlyError(e)
+                val idx = sshRecords.indexOfFirst { it.id == rec.id }
+                if (idx >= 0) {
+                    sshRecords[idx] = sshRecords[idx].copy(
+                        output = (sshRecords[idx].output + "\n[错误] $msg").trim(),
+                        exitCode = -1,
+                        running = false
+                    )
+                }
+                if (!sshClient.isConnected) {
+                    sshConnectedHostId = null
+                    sshConnectedEndpoint = ""
+                    sshConnectedRoute = ""
+                }
+                sshError = "执行失败：$msg"
+            } finally {
+                sshRunning = false
+            }
+        }
+    }
+
+    fun cancelSshCommand() {
+        sshClient.cancelRunningCommand()
+    }
+
+    fun disconnectSsh(silent: Boolean = false) {
+        sshExecJob?.cancel()
+        sshExecJob = null
+        sshClient.disconnect()
+        sshConnectedHostId = null
+        sshConnectedEndpoint = ""
+        sshConnectedRoute = ""
+        sshRunning = false
+        sshPendingCommandConfirm = null
+        if (!silent) {
+            sshError = ""
+            sshNotice = "已安全断开 SSH 会话"
+        }
+    }
+
+    fun clearSshRecords() {
+        sshRecords.clear()
+    }
+
     fun destroy() {
         stopLiveTelemetry()
+        sshClient.disconnect()
         scope.cancel()
         diagExecutor.shutdownNow()
     }

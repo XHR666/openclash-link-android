@@ -30,7 +30,7 @@ object AppUpdater {
     const val LICENSE_URL = "https://github.com/$REPO_SLUG/blob/$DEFAULT_BRANCH/LICENSE"
     const val ROUTER_INSTALL_CMD =
         "rm -rf /tmp/oclink && mkdir -p /tmp/oclink && wget -qO- https://codeload.github.com/$REPO_SLUG/tar.gz/refs/heads/$DEFAULT_BRANCH | tar -xz -C /tmp/oclink && sh /tmp/oclink/*/router/install.sh"
-    const val LATEST_COMPANION_MIN = "3.0.0"
+    const val LATEST_COMPANION_MIN = "3.1.0"
 
     private val ALLOWED_HOSTS = setOf(
         "github.com",

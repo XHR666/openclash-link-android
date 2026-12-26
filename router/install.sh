@@ -40,6 +40,7 @@ mkdir -p /usr/lib/oclink /www-oclink/cgi-bin /etc/leakguard /etc/awg/profiles /e
 
 cp "$BASE/oc-json.sh" /usr/lib/oclink/oc-json.sh
 cp "$BASE/oc-openwrt.sh" /usr/lib/oclink/oc-openwrt.sh
+[ -f "$BASE/oc-fast.uc" ] && cp "$BASE/oc-fast.uc" /usr/lib/oclink/oc-fast.uc && chmod 0755 /usr/lib/oclink/oc-fast.uc
 cp "$BASE/oc-mode-manager" /usr/sbin/oc-mode-manager
 cp "$BASE/oc-awg-manager" /usr/sbin/oc-awg-manager
 cp "$BASE/oc-awg-watchdog" /usr/sbin/oc-awg-watchdog

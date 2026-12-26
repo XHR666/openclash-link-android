@@ -238,6 +238,7 @@ exit 0
     env = os.environ.copy()
     env.update({
         'PATH': bdir + ':' + env['PATH'],
+        'OC_DISABLE_UCODE': '1',
         'OCLINK_LIB_DIR': base,
         'OC_MODE_STATE_DIR': os.path.join(root, 'tmp/oc-mode'),
         'UCI_CONFIG_DIR': os.path.join(root, 'etc/config'),
@@ -653,6 +654,7 @@ if m.get('stage2_fixes'):
               p_t1.returncode == 0 and r_t1.get('ok') is True and r_t1.get('transport') == 'fec'
               and fec_tuning_preserved and fec_flags_ok and ft_flags_ok
               and r_tg.get('has_key') is True and 'SUPER_SECRET_TRANS_KEY_777' not in json.dumps(r_tg)
+              and r_tg.get('fec_interval') == '5' and r_tg.get('fec_mtu') == 1410 and r_tg.get('fec_sock_buf') == 2048
               and r_tbad.get('ok') is False and r_tbad.get('code') == 'BAD_TRANSPORT'
               and r_thost.get('ok') is False and r_thost.get('code') == 'BAD_RAW_SERVER'
               and r_trb.get('ok') is False and r_trb.get('rolled_back') is True
@@ -756,9 +758,15 @@ if m.get('stage2_fixes'):
                                   capture_output=True, text=True, env=u2r_env)
         u2r_ok = (p_u2r_bad.returncode != 0 and p_u2r_ok.returncode == 0)
 
+        p_ji = subprocess.run(
+            ['/bin/sh', '-c', f'. "{os.path.join(script_dir, "oc-json.sh")}"; printf "%s,%s,%s,%s,%s,%s" "$(json_int 0)" "$(json_int 000)" "$(json_int 08)" "$(json_int -05)" "$(json_int -00)" "$(json_int bad 7)"'],
+            capture_output=True, text=True, env=env
+        )
+        ji_ok = (p_ji.stdout == '0,0,8,-5,0,7')
+
         check('C15_VPS_INIT_REDACT_AND_AWG_INIT',
-              vps_init_ok and redact_ok and u2r_ok,
-              str((vps_init_ok, p_vi.stderr, redact_ok, red_out, u2r_ok)))
+              vps_init_ok and redact_ok and u2r_ok and ji_ok,
+              str((vps_init_ok, p_vi.stderr, redact_ok, red_out, u2r_ok, p_ji.stdout)))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     return results

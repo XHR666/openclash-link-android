@@ -82,7 +82,7 @@ fun SettingsScreen(state: AppStateHolder) {
     }
 
     val versionName = remember {
-        runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "3.0.0" }.getOrDefault("3.0.0")
+        runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "3.1.0" }.getOrDefault("3.1.0")
     }
 
     LaunchedEffect(logDialogType) {
@@ -199,13 +199,13 @@ fun SettingsScreen(state: AppStateHolder) {
                             OutlinedButton(
                                 contentPadding = CompactButtonPadding,
                                 onClick = { state.openGuardListDialog() },
-                                modifier = Modifier.weight(1.2f)
-                            ) { SingleLineLabel("allow_ips / 阻断名单 ($allowCnt/$blockCnt)") }
+                                modifier = Modifier.weight(1.15f)
+                            ) { SingleLineLabel("守卫名单 ($allowCnt/$blockCnt)") }
                             OutlinedButton(
                                 contentPadding = CompactButtonPadding,
                                 onClick = { state.openAclDialog() },
                                 modifier = Modifier.weight(1f)
-                            ) { SingleLineLabel("OpenClash ACL") }
+                            ) { SingleLineLabel("分流 ACL") }
                         }
                         Spacer(Modifier.height(4.dp))
                         Text(
@@ -282,7 +282,7 @@ fun SettingsScreen(state: AppStateHolder) {
                             },
                             modifier = Modifier.weight(1f)
                         ) {
-                            SingleLineLabel(if (canOverlay) "悬浮窗已授权" else "开启悬浮窗权限")
+                            SingleLineLabel(if (canOverlay) "悬浮窗已开" else "开悬浮窗")
                         }
                         FilledTonalButton(
                             contentPadding = CompactButtonPadding,
@@ -305,7 +305,7 @@ fun SettingsScreen(state: AppStateHolder) {
                                 ).show()
                             },
                             modifier = Modifier.weight(1f)
-                        ) { SingleLineLabel("预览悬浮提醒") }
+                        ) { SingleLineLabel("预览提醒") }
                     }
                 }
             }
@@ -464,7 +464,7 @@ fun SettingsScreen(state: AppStateHolder) {
                             TextButton(
                                 contentPadding = TightButtonPadding,
                                 onClick = { state.setUpdateChannelPref(UpdateChannel.PRE_RELEASE, recheck = true) }
-                            ) { SingleLineLabel("切到 Pre-release 检查") }
+                            ) { SingleLineLabel("切预发布") }
                         }
                     }
                     if (us.error.isNotBlank()) {
@@ -500,7 +500,7 @@ fun SettingsScreen(state: AppStateHolder) {
                                         runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(rel.htmlUrl))) }
                                     }
                                 }
-                            ) { SingleLineLabel("在 GitHub 查看完整说明") }
+                            ) { SingleLineLabel("GitHub 详情") }
                         }
                     }
                 }
@@ -527,7 +527,7 @@ fun SettingsScreen(state: AppStateHolder) {
                                 clipboard.setText(AnnotatedString(AppUpdater.ROUTER_INSTALL_CMD))
                                 Toast.makeText(ctx, "已复制路由器一键升级命令", Toast.LENGTH_SHORT).show()
                             }
-                        ) { SingleLineLabel("复制路由器升级命令") }
+                        ) { SingleLineLabel("复制升级命令") }
                     }
                     Spacer(Modifier.height(6.dp))
                     FlowRow(

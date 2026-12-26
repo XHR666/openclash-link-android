@@ -174,7 +174,7 @@ class RouterApiV2Test {
         assertFalse(ms.leakguard.dnsProbeOk)
 
         val ts = RouterApiParsers.parseAwgTransportStatus(JSONObject("""
-            {"ok":true,"transport":"fec","fec_available":true,"faketcp_available":true,"fec_running":true,"udp2raw_running":false,"fec_server":"203.0.113.10:4098","raw_server":"203.0.113.10:4099","fec_mode":0,"fec_param":"20:10","fec_timeout":8,"direct_endpoint":"203.0.113.10:51820","has_key":true}
+            {"ok":true,"transport":"fec","fec_available":true,"faketcp_available":true,"fec_running":true,"udp2raw_running":false,"fec_server":"203.0.113.10:4098","raw_server":"203.0.113.10:4099","fec_mode":0,"fec_param":"20:10","fec_timeout":8,"fec_interval":5,"fec_mtu":1410,"fec_sock_buf":2048,"direct_endpoint":"203.0.113.10:51820","has_key":true}
         """.trimIndent()))
         assertEquals(AwgTransport.FEC, ts.transport)
         assertTrue(ts.fecAvailable)
@@ -186,6 +186,9 @@ class RouterApiV2Test {
         assertEquals(0, ts.fecMode)
         assertEquals("20:10", ts.fecParam)
         assertEquals(8, ts.fecTimeout)
+        assertEquals("5", ts.fecInterval)
+        assertEquals(1410, ts.fecMtu)
+        assertEquals(2048, ts.fecSockBuf)
         assertEquals("203.0.113.10:51820", ts.directEndpoint)
         assertTrue(ts.hasKey)
         assertEquals(AwgTransport.DIRECT, AwgTransport.fromWire("unknown_mode"))

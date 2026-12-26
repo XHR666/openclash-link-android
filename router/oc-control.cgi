@@ -57,14 +57,30 @@ urldecode() {
     }
   '
 }
-q() { urldecode "$(printf '%s\n' "${QUERY_STRING:-}" | tr '&' '\n' | sed -n "s/^$1=//p" | head -1)"; }
+q() {
+  local raw="" pair oldifs="$IFS"
+  IFS='&'
+  for pair in ${QUERY_STRING:-}; do
+    case "$pair" in
+      "$1"=*) raw=${pair#*=}; break ;;
+    esac
+  done
+  IFS="$oldifs"
+  case "$raw" in
+    *%*|*+*) urldecode "$raw" ;;
+    *) printf '%s' "$raw" ;;
+  esac
+}
 
 # Prefer header auth (X-OC-Token or Authorization: Bearer ...); fall back to legacy ?t=
 req_token=""
 if [ -n "${HTTP_X_OC_TOKEN:-}" ]; then
-  req_token=$(printf '%s' "$HTTP_X_OC_TOKEN" | tr -d '\r\n ')
+  req_token=${HTTP_X_OC_TOKEN%%[[:space:]]*}
 elif [ -n "${HTTP_AUTHORIZATION:-}" ]; then
-  req_token=$(printf '%s' "$HTTP_AUTHORIZATION" | sed -n 's/^[Bb]earer[[:space:]]\{1,\}//p' | tr -d '\r\n ')
+  case "$HTTP_AUTHORIZATION" in
+    [Bb]earer\ *) req_token=${HTTP_AUTHORIZATION#* }; req_token=${req_token%%[[:space:]]*} ;;
+    *) req_token=$(printf '%s' "$HTTP_AUTHORIZATION" | sed -n 's/^[Bb]earer[[:space:]]\{1,\}//p' | tr -d '\r\n ') ;;
+  esac
 fi
 [ -n "$req_token" ] || req_token=$(q t)
 
@@ -74,6 +90,24 @@ if [ "$req_token" != "$TOKEN" ]; then
 fi
 
 action=$(q action)
+
+# Ultra-low-CPU single-process ucode fast-path for frequent read-only actions on OpenWrt 23.05+/25.12+.
+# Automatically falls back to POSIX shell below if ucode is absent or OC_DISABLE_UCODE=1.
+if [ "${OC_DISABLE_UCODE:-0}" != "1" ] && command -v ucode >/dev/null 2>&1; then
+  FAST_UC=""
+  [ -f "$LIB_DIR/oc-fast.uc" ] && FAST_UC="$LIB_DIR/oc-fast.uc"
+  [ -z "$FAST_UC" ] && [ -f "$(dirname "$0")/oc-fast.uc" ] && FAST_UC="$(dirname "$0")/oc-fast.uc"
+  if [ -n "$FAST_UC" ]; then
+    case "$action" in
+      mode_get|router_overview|router_interfaces|router_clients|router_wifi|router_dns|router_routing|router_firewall|router_services|router_backups|router_kernel_get|lg_get|config_list)
+        if ucode "$FAST_UC" "$action" 2>/dev/null; then
+          exit 0
+        fi
+        ;;
+    esac
+  fi
+fi
+
 key=$(q key)
 value=$(q value)
 uci_get() { uci -q get "$1" 2>/dev/null || true; }
@@ -87,8 +121,13 @@ vps_cfg() {
   [ -n "$c" ] && { printf '%s' "$c"; return; }
   printf '%s' "$OC_CFG_FALLBACK"
 }
-SECRET=$(uci_get openclash.config.dashboard_password)
-[ -n "$SECRET" ] || SECRET=$(sed -n 's/^secret:[[:space:]]*//p' "$(vps_cfg)" 2>/dev/null | head -1 | tr -d "\"'\r ")
+SECRET=""
+case "$action" in
+  status|vps_get|vps_status|vps_save|vps_rollback|run_mode|set)
+    SECRET=$(uci_get openclash.config.dashboard_password)
+    [ -n "$SECRET" ] || SECRET=$(sed -n 's/^secret:[[:space:]]*//p' "$(vps_cfg)" 2>/dev/null | head -1 | tr -d "\"'\r ")
+    ;;
+esac
 
 core_mode() {
   curl -s -m 3 ${SECRET:+-H "Authorization: Bearer $SECRET"} "$API/configs" 2>/dev/null |
@@ -265,7 +304,7 @@ case "$action" in
     elif [ "$active_mode" = "awg" ]; then
       pm=awg; cm=awg
     fi
-    printf '{"ok":true,"api_version":2,"companion_version":"3.0.0","mode":%s,"awg_up":%s,"openclash_up":%s,"proxy_mode":%s,"core_mode":%s,"en_mode":%s,"operation_mode":%s,"china_ip_route":%s,"sniffer":%s,"dns_proxy":%s,"stream":%s,"tun_up":%s,"direct":%s,%s}\n' \
+    printf '{"ok":true,"api_version":2,"companion_version":"3.1.0","mode":%s,"awg_up":%s,"openclash_up":%s,"proxy_mode":%s,"core_mode":%s,"en_mode":%s,"operation_mode":%s,"china_ip_route":%s,"sniffer":%s,"dns_proxy":%s,"stream":%s,"tun_up":%s,"direct":%s,%s}\n' \
       "$(json_str "$active_mode")" "$awg_up" "$oc_up" "$(json_str "$pm")" "$(json_str "$cm")" \
       "$(json_str "$em")" "$(json_str "$om")" "$(json_str "$cn")" "$(json_str "$sn")" \
       "$(json_str "$dns")" "$(json_str "$st")" "$tun_up" "$direct" "$(leak_status_fields)"

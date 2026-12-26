@@ -16,7 +16,12 @@ json_escape() {
 }
 
 json_str() {
-  printf '"%s"' "$(json_escape "$1")"
+  # Pure-shell fast path avoids spawning awk for plain ASCII/UTF-8 strings without special JSON chars
+  case "$1" in
+    *'"'*|*'\\'*|*'	'*|*'
+'*) printf '"%s"' "$(json_escape "$1")" ;;
+    *) printf '"%s"' "$1" ;;
+  esac
 }
 
 json_bool() {
@@ -27,18 +32,28 @@ json_bool() {
 }
 
 json_int() {
-  local v="$1" def="${2:-0}"
+  local v="$1" def="${2:-0}" trimmed
   case "$v" in
+    0) printf '0' ;;
     -[0-9]*)
-      case "${v#-}" in
+      trimmed="${v#-}"
+      case "$trimmed" in
         ''|*[!0-9]*) printf '%s' "$def" ;;
-        *) printf '%d' "$v" 2>/dev/null || printf '%s' "$def" ;;
+        0*)
+          trimmed="${trimmed#${trimmed%%[!0]*}}"
+          [ -n "$trimmed" ] && printf -- '-%s' "$trimmed" || printf '0'
+          ;;
+        *) printf -- '-%s' "$trimmed" ;;
       esac
       ;;
     [0-9]*)
       case "$v" in
         *[!0-9]*) printf '%s' "$def" ;;
-        *) printf '%d' "$(printf '%s' "$v" | sed 's/^0*\([0-9]\)/\1/')" 2>/dev/null || printf '%s' "$def" ;;
+        0*)
+          trimmed="${v#${v%%[!0]*}}"
+          [ -n "$trimmed" ] && printf '%s' "$trimmed" || printf '0'
+          ;;
+        *) printf '%s' "$v" ;;
       esac
       ;;
     *) printf '%s' "$def" ;;

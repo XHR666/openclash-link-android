@@ -177,7 +177,7 @@ fun StyleBDashboardTab(state: AppStateHolder) {
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = p.danger),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    SingleLineLabel("重启路由器（需输入 REBOOT 二次确认）")
+                    SingleLineLabel("重启路由器…")
                 }
             }
         }
@@ -458,7 +458,7 @@ fun StyleBFirewallTab(state: AppStateHolder) {
                                         summary = "路由器防火墙未检测到针对局域网 53 端口的强制重定向规则。",
                                         riskOrDownside = "坏处：内置硬编码 DNS（如 223.5.5.5、114.114.114.114 或 8.8.8.8）的 App/IoT 设备会绕过路由器上游 DNS，导致 DNS 泄漏或解析归属地与出口 IP 不一致。",
                                         howToFix = "点击下方「立即开启 DNS 53 劫持」按钮（或在「内核与底层配置 → 防火墙」中开启并保存），系统将自动写入 OCLink-LAN-DNS-Redirect 规则并重载防火墙。",
-                                        primaryActionLabel = "立即开启 DNS 53 劫持",
+                                        primaryActionLabel = "开启 DNS 53 劫持",
                                         onPrimaryAction = { state.enableDnsHijack() }
                                     )
                                 }
@@ -487,7 +487,7 @@ fun StyleBFirewallTab(state: AppStateHolder) {
                                         summary = "当前路由器仍向手机返回 IPv6 AAAA 记录，但内核 AWG 隧道仅转发 IPv4（无 IPv6 默认路由）。",
                                         riskOrDownside = "坏处：当路由器 LAN 开启了 IPv6 ULA 广播时，Android 手机（尤其是 Google Play、YouTube、Gmail 等 Cronet 应用）会先尝试不可达的 IPv6 地址，放大连接超时或网络报错概率。",
                                         howToFix = "建议进入「内核与底层配置 → Dnsmasq」，开启「过滤 IPv6 AAAA 记录 (filter_aaaa)」并顺便把 min_cache_ttl 降为 0 或 60 秒。",
-                                        primaryActionLabel = "前往内核配置修改",
+                                        primaryActionLabel = "前往内核配置",
                                         onPrimaryAction = { state.openKernelConfig() }
                                     )
                                 }
@@ -543,6 +543,29 @@ fun StyleBSystemTab(state: AppStateHolder) {
         verticalArrangement = Arrangement.spacedBy(p.sectionGap),
         contentPadding = PaddingValues(bottom = 28.dp)
     ) {
+        // 0. Biometric-Protected SSH Remote Terminal (Router LAN/WAN + VPS)
+        item(key = "ssh_entry_card") {
+            SignalCard(
+                highlightBorder = if (state.sshConnectedHostId != null) p.healthy.copy(alpha = 0.55f) else p.accent.copy(alpha = 0.45f),
+                onClick = { state.openSshScreen() }
+            ) {
+                SectionHeader(
+                    title = "SSH 远程终端（路由器 / VPS）",
+                    subtitle = if (state.sshConnectedHostId != null) {
+                        "已连接：${state.sshConnectedEndpoint}（${state.sshConnectedRoute}）"
+                    } else {
+                        "局域网 / 远程 WAN / VPS 直连 · 指纹一键登录与命令预览确认"
+                    },
+                    trailing = {
+                        StatusPill(
+                            text = if (state.sshConnectedHostId != null) "已连接" else "打开终端",
+                            tone = if (state.sshConnectedHostId != null) p.healthy else p.accent
+                        )
+                    }
+                )
+            }
+        }
+
         // 1. Service Manager
         item {
             SignalCard {

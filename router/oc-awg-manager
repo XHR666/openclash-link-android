@@ -302,7 +302,7 @@ valid_ip_port() {
 }
 
 cmd_transport_get() {
-  local mode fec_srv raw_srv fec_mode fec_param fec_to direct_ep fec_avail raw_avail fec_run raw_run has_key
+  local mode fec_srv raw_srv fec_mode fec_param fec_to fec_iv fec_mtu fec_sbuf direct_ep fec_avail raw_avail fec_run raw_run has_key
   mode=$(trans_get TRANSPORT | tr -d ' ')
   case "$mode" in fec|fec_faketcp) ;; *) mode="direct" ;; esac
   fec_srv=$(trans_get FEC_SERVER | tr -d ' ')
@@ -310,16 +310,20 @@ cmd_transport_get() {
   fec_mode=$(json_int "$(trans_get FEC_MODE)" 0)
   fec_param=$(trans_get FEC_PARAM | tr -cd '0-9:,'); [ -n "$fec_param" ] || fec_param="20:10"
   fec_to=$(json_int "$(trans_get FEC_TIMEOUT)" 8)
+  fec_iv=$(trans_get FEC_INTERVAL | tr -cd '0-9:')
+  fec_mtu=$(json_int "$(trans_get FEC_MTU)" 0)
+  fec_sbuf=$(json_int "$(trans_get FEC_SOCK_BUF)" 2048)
   direct_ep=$(extract_field "$ACTIVE_CONF" "Endpoint")
   fec_avail=false; [ -x "$SPEEDER_BIN" ] && fec_avail=true
   raw_avail=false; [ -x "$SPEEDER_BIN" ] && [ -x "$UDP2RAW_BIN" ] && command -v nft >/dev/null 2>&1 && raw_avail=true
   fec_run=false; pid_alive "$FEC_PID_FILE" && fec_run=true
   raw_run=false; pid_alive "$UDP2RAW_PID_FILE" && raw_run=true
   has_key=false; [ -s "$TRANS_KEY_FILE" ] && has_key=true
-  printf '{"ok":true,"transport":%s,"fec_available":%s,"faketcp_available":%s,"fec_running":%s,"udp2raw_running":%s,"fec_server":%s,"raw_server":%s,"fec_mode":%s,"fec_param":%s,"fec_timeout":%s,"direct_endpoint":%s,"has_key":%s}\n' \
+  printf '{"ok":true,"transport":%s,"fec_available":%s,"faketcp_available":%s,"fec_running":%s,"udp2raw_running":%s,"fec_server":%s,"raw_server":%s,"fec_mode":%s,"fec_param":%s,"fec_timeout":%s,"fec_interval":%s,"fec_mtu":%s,"fec_sock_buf":%s,"direct_endpoint":%s,"has_key":%s}\n' \
     "$(json_str "$mode")" "$fec_avail" "$raw_avail" "$fec_run" "$raw_run" \
     "$(json_str "$fec_srv")" "$(json_str "$raw_srv")" \
     "$fec_mode" "$(json_str "$fec_param")" "$fec_to" \
+    "$(json_str "$fec_iv")" "$fec_mtu" "$fec_sbuf" \
     "$(json_str "$direct_ep")" "$has_key"
 }
 

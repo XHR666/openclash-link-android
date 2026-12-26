@@ -129,6 +129,9 @@ object RouterApiParsers {
             fecMode = obj.optInt("fec_mode", 0),
             fecParam = obj.optString("fec_param", "20:10").ifBlank { "20:10" },
             fecTimeout = obj.optInt("fec_timeout", 8),
+            fecInterval = obj.optString("fec_interval", ""),
+            fecMtu = obj.optInt("fec_mtu", 0),
+            fecSockBuf = obj.optInt("fec_sock_buf", 2048),
             directEndpoint = obj.optString("direct_endpoint", ""),
             hasKey = obj.optBoolean("has_key", false)
         )

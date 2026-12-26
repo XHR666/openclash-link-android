@@ -58,6 +58,22 @@ MUTANTS = [
         "io.github.xhr666.openclashlink.AppUpdaterTest",
         ["AppUpdaterTest.parseExpectedSha256MatchesTargetFile"],
     ),
+    (
+        "M7_SSH_BYPASS_CMD_BIOMETRIC",
+        "app/src/main/java/io/github/xhr666/openclashlink/ssh/SshModels.kt",
+        '        if (proof == null) {\n            return Result.failure(SecurityException("执行命令前必须完成生物识别认证"))\n        }',
+        '        if (proof == null) {\n            return Result.success(assessment.normalizedCommand)\n        }',
+        "io.github.xhr666.openclashlink.SshEngineTest",
+        ["SshEngineTest.executionGateEnforcesSessionPreviewAndFreshBiometricForCommands"],
+    ),
+    (
+        "M8_SSH_DROP_WAN_FAILOVER",
+        "app/src/main/java/io/github/xhr666/openclashlink/ssh/SshModels.kt",
+        'if (wanHost.isNotBlank() && !(wanHost.equals(primaryHost, ignoreCase = true) && wanPort == primaryPort)) {',
+        'if (false) {',
+        "io.github.xhr666.openclashlink.SshEngineTest",
+        ["SshEngineTest.routePlannerResolvesRouterAutoLanThenWanAndSingleModePolicies"],
+    ),
 ]
 
 def run_tests(work_dir, test_class):

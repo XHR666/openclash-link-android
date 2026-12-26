@@ -6,7 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
-import androidx.activity.ComponentActivity
+import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -66,7 +66,7 @@ class MainStateViewModel(application: Application) : AndroidViewModel(applicatio
     }
 }
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
     companion object {
         const val ACTION_CONFIRM_BLOCK = "io.github.xhr666.openclashlink.CONFIRM_BLOCK"
     }
@@ -145,6 +145,7 @@ class MainActivity : ComponentActivity() {
             state.showProfilesScreen = false
             state.showSettingsScreen = false
             state.showKernelConfigScreen = false
+            state.showSshScreen = false
             state.showManualBlockDialog = true
         }
     }
@@ -180,6 +181,13 @@ private fun OpenClashLinkRoot(state: AppStateHolder) {
             onDismiss = { state.showSettingsScreen = false }
         ) {
             SettingsScreen(state)
+        }
+
+        PredictiveBackOverlay(
+            visible = state.showSshScreen,
+            onDismiss = { state.showSshScreen = false }
+        ) {
+            SshScreen(state, onBack = { state.showSshScreen = false })
         }
     }
 
@@ -270,7 +278,7 @@ private fun DualStyleWorkspace(state: AppStateHolder) {
     }
 
     var backTabProgress by remember { mutableFloatStateOf(0f) }
-    val overlayOpen = state.showSettingsScreen || state.showProfilesScreen || state.showKernelConfigScreen
+    val overlayOpen = state.showSettingsScreen || state.showProfilesScreen || state.showKernelConfigScreen || state.showSshScreen
     PredictiveBackHandler(enabled = !overlayOpen && activePager.currentPage > 0) { backEvents ->
         try {
             backEvents.collect { event ->
@@ -305,8 +313,17 @@ private fun DualStyleWorkspace(state: AppStateHolder) {
                     containerColor = p.card,
                     contentColor = p.ink,
                     header = {
-                        IconButton(onClick = { state.showProfilesScreen = true }) {
-                            Icon(AppIcons.Router, contentDescription = "设备列表", tint = p.accent)
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            IconButton(onClick = { state.showProfilesScreen = true }) {
+                                Icon(AppIcons.Router, contentDescription = "设备列表", tint = p.accent)
+                            }
+                            IconButton(onClick = { state.openSshScreen() }) {
+                                Icon(
+                                    AppIcons.Terminal,
+                                    contentDescription = "SSH 终端",
+                                    tint = if (state.sshConnectedHostId != null) p.healthy else p.ink
+                                )
+                            }
                         }
                     }
                 ) {
@@ -396,6 +413,13 @@ private fun WorkspaceTopHeader(state: AppStateHolder) {
                 )
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { state.openSshScreen() }) {
+                    Icon(
+                        AppIcons.Terminal,
+                        contentDescription = "SSH 终端",
+                        tint = if (state.sshConnectedHostId != null) p.healthy else p.ink
+                    )
+                }
                 IconButton(onClick = {
                     if (state.currentStyle == AppStyle.OPENWRT) state.refreshOpenWrtAll()
                     else state.refreshAll()

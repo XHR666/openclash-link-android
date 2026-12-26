@@ -722,7 +722,7 @@ cmd_status() {
   [ -f /tmp/leakguard/status.json ] && lg_json=$(cat /tmp/leakguard/status.json 2>/dev/null || echo "{}")
   case "$lg_json" in \{*\}) ;; *) lg_json="{}" ;; esac
 
-  printf '{"ok":true,"companion_version":"3.0.0","mode":%s,"awg_up":%s,"awg_profile":%s,"awg_endpoint":%s,"awg_handshake_age":%s,"awg_transport":%s,"awg_fec_running":%s,"awg_udp2raw_running":%s,"openclash_up":%s,"leakguard_up":%s,"tun_up":%s,"en_mode":%s,"main_select":%s,"vps_select":%s,"airport_select":%s,"dns_servers":%s,"dns_hijack_active":%s,"china_ip_route":%s,"can_rollback":%s,"leakguard":%s}\n' \
+  printf '{"ok":true,"companion_version":"3.1.0","mode":%s,"awg_up":%s,"awg_profile":%s,"awg_endpoint":%s,"awg_handshake_age":%s,"awg_transport":%s,"awg_fec_running":%s,"awg_udp2raw_running":%s,"openclash_up":%s,"leakguard_up":%s,"tun_up":%s,"en_mode":%s,"main_select":%s,"vps_select":%s,"airport_select":%s,"dns_servers":%s,"dns_hijack_active":%s,"china_ip_route":%s,"can_rollback":%s,"leakguard":%s}\n' \
     "$(json_str "$mode")" "$awg_up" "$(json_str "$awg_name")" "$(json_str "$endpoint")" "$(json_int "$hs_age" -1)" \
     "$(json_str "$awg_trans")" "$awg_fec_run" "$awg_u2r_run" \
     "$oc_up" "$lg_up" "$tun_up" "$(json_str "$en_mode")" \

@@ -42,6 +42,9 @@ data class AwgTransportStatus(
     val fecMode: Int = 0,
     val fecParam: String = "20:10",
     val fecTimeout: Int = 8,
+    val fecInterval: String = "",
+    val fecMtu: Int = 0,
+    val fecSockBuf: Int = 2048,
     val directEndpoint: String = "",
     val hasKey: Boolean = false
 )

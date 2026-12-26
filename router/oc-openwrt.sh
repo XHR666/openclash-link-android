@@ -558,17 +558,21 @@ EOF
 }
 
 openwrt_services() {
-  local first svc en running awg_if lan_if
+  local first svc en running awg_if lan_if nft_tables rc_f
   awg_if=$(oc_awg_if)
   lan_if=$(oc_lan_if)
+  nft_tables=$(nft list tables 2>/dev/null || true)
   printf '{"ok":true,"services":['
   first=1
   for svc in awg-router openclash leakguard dnsmasq firewall uhttpd dropbear network fstab; do
     [ -x "/etc/init.d/$svc" ] || continue
-    en=false; "/etc/init.d/$svc" enabled 2>/dev/null && en=true
+    en=false
+    for rc_f in /etc/rc.d/S[0-9][0-9]"$svc"; do
+      [ -e "$rc_f" ] && { en=true; break; }
+    done
     running=false
     case "$svc" in
-      awg-router) ip link show "$awg_if" >/dev/null 2>&1 && running=true ;;
+      awg-router) [ -d "/sys/class/net/$awg_if" ] && running=true ;;
       openclash) (pidof clash >/dev/null 2>&1 || pidof clash_meta >/dev/null 2>&1) && running=true ;;
       leakguard)
         if [ -f /tmp/leakguard/pid ] && kill -0 "$(cat /tmp/leakguard/pid 2>/dev/null)" 2>/dev/null; then
@@ -580,9 +584,9 @@ openwrt_services() {
       dnsmasq) pidof dnsmasq >/dev/null 2>&1 && running=true ;;
       uhttpd) pidof uhttpd >/dev/null 2>&1 && running=true ;;
       dropbear) pidof dropbear >/dev/null 2>&1 && running=true ;;
-      firewall) nft list table inet fw4 >/dev/null 2>&1 && running=true ;;
-      network) ip link show "$lan_if" >/dev/null 2>&1 && running=true ;;
-      fstab) mount | grep -q '/mnt/' && running=true ;;
+      firewall) case "$nft_tables" in *"inet fw4"*) running=true ;; esac ;;
+      network) [ -d "/sys/class/net/$lan_if" ] && running=true ;;
+      fstab) grep -q ' /mnt/' /proc/mounts 2>/dev/null && running=true ;;
     esac
     [ "$first" -eq 1 ] || printf ','
     first=0

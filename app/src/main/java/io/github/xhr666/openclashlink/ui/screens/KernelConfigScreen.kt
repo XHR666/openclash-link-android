@@ -373,7 +373,7 @@ fun KernelConfigScreen(state: AppStateHolder, onBack: () -> Unit) {
                             }
                             pendingConfirm = "写入 OpenClash 内核配置" to body
                         }
-                    ) { Text("保存 OpenClash 内核配置") }
+                    ) { SingleLineLabel("保存 OpenClash 配置") }
                 }
             }
 
@@ -479,7 +479,7 @@ fun KernelConfigScreen(state: AppStateHolder, onBack: () -> Unit) {
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 6.dp)
                     ) {
-                        listOf(0 to "0s (遵循上游)", 60 to "60s (推荐)", 300 to "300s", 3600 to "3600s").forEach { (sec, lbl) ->
+                        listOf(0 to "0s 默认", 60 to "60s 推荐", 300 to "300s", 3600 to "3600s").forEach { (sec, lbl) ->
                             FilterChip(
                                 selected = dmMinTtl == sec.toString(),
                                 onClick = { dmMinTtl = sec.toString() },
@@ -521,7 +521,7 @@ fun KernelConfigScreen(state: AppStateHolder, onBack: () -> Unit) {
                             })
                             pendingConfirm = "保存 Dnsmasq 配置（filter_aaaa=$dmFilterAaaa, cache=$cs, min_ttl=${ttl}s）并重启解析服务" to body
                         }
-                    ) { SingleLineLabel("保存 DNS 配置并重启 Dnsmasq") }
+                    ) { SingleLineLabel("保存并重启 Dnsmasq") }
                 }
             }
         }

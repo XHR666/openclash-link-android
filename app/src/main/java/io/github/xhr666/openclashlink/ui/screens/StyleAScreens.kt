@@ -312,7 +312,7 @@ fun StyleAOverviewTab(state: AppStateHolder) {
                                     summary = "路由器防火墙未检测到有效的 LAN 53 端口重定向规则（检查链：fw4 dstnat_lan / dstnat / table inet dnsmasq）。",
                                     riskOrDownside = "坏处：硬编码 223.5.5.5、114.114.114.114 或 8.8.8.8 等明文 DNS 的手机 App / 智能设备会绕过路由器上游 DNS，造成 DNS 泄漏、域名解析地区与出口 IP 不符（如 Meta/Google 归属地异常）或污染。",
                                     howToFix = "点击下方「立即开启 DNS 53 劫持」即可自动添加 OCLink-LAN-DNS-Redirect 规则并重载防火墙（不会断连管理口）；开启后若有硬编码外部明文 DNS 的设备将统一走路由器安全上游。",
-                                    primaryActionLabel = "立即开启 DNS 53 劫持",
+                                    primaryActionLabel = "开启 DNS 53 劫持",
                                     onPrimaryAction = { state.enableDnsHijack() }
                                 )
                             }
@@ -360,7 +360,7 @@ fun StyleAOverviewTab(state: AppStateHolder) {
                                     summary = "OpenClash 配置启用了 china_ip_route，命中大陆 IP 段的流量将直接走本地宽带 WAN 出口，不经过代理。",
                                     riskOrDownside = "坏处：在 OpenClash 模式下，访问国内域名或含国内 CDN 的海外 App（如 Meta 系部分请求）可能暴露真实宽带归属地；在纯内核 AWG 模式下该项不生效。",
                                     howToFix = "若希望彻底避免大陆 IP 旁路直连，请点击下方进入「内核与底层配置 → OpenClash」关闭「绕过中国大陆 IP」。",
-                                    primaryActionLabel = "前往内核配置关闭",
+                                    primaryActionLabel = "前往内核配置",
                                     onPrimaryAction = { state.openKernelConfig() }
                                 )
                             }
@@ -512,7 +512,7 @@ fun StyleAOverviewTab(state: AppStateHolder) {
                     onClick = { state.openGuardListDialog() },
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    SingleLineLabel("管理设备白名单 (allow_ips: $allowCnt) / 阻断名单 ($blockCnt)")
+                    SingleLineLabel("设备名单 (白 $allowCnt / 阻 $blockCnt)")
                 }
                 Spacer(Modifier.height(8.dp))
                 Row(
@@ -761,6 +761,9 @@ private fun AwgTransportEditorDialog(
     var fecMode by remember(initial.fecMode) { mutableStateOf(initial.fecMode.toString()) }
     var fecParam by remember(initial.fecParam) { mutableStateOf(initial.fecParam.ifBlank { "20:10" }) }
     var fecTimeout by remember(initial.fecTimeout) { mutableStateOf(initial.fecTimeout.toString()) }
+    var fecInterval by remember(initial.fecInterval) { mutableStateOf(initial.fecInterval) }
+    var fecMtu by remember(initial.fecMtu) { mutableStateOf(if (initial.fecMtu > 0) initial.fecMtu.toString() else "0") }
+    var fecSockBuf by remember(initial.fecSockBuf) { mutableStateOf(initial.fecSockBuf.toString()) }
     var sharedKey by remember { mutableStateOf("") }
     var showKey by remember { mutableStateOf(false) }
     var err by remember { mutableStateOf("") }
@@ -802,6 +805,21 @@ private fun AwgTransportEditorDialog(
                             err = "请填写传输层共享密钥"
                             return@Button
                         }
+                        val ivClean = fecInterval.trim()
+                        if (ivClean.isNotEmpty() && !Regex("""^\d+(:\d+)?$""").matches(ivClean)) {
+                            err = "发包间隔 (-i) 留空或填写数字/比值（如 5）"
+                            return@Button
+                        }
+                        val mtu = fecMtu.toIntOrNull()
+                        if (mtu == null || (mtu != 0 && mtu !in 1000..1500)) {
+                            err = "FEC MTU 填 0（默认）或在 1000–1500 之间"
+                            return@Button
+                        }
+                        val sbuf = fecSockBuf.toIntOrNull()
+                        if (sbuf == null || sbuf !in 64..16384) {
+                            err = "Socket 缓冲须在 64–16384 KB 之间"
+                            return@Button
+                        }
                         val payload = JSONObject().apply {
                             put("transport", target.wire)
                             put("fec_server", fecServer.trim())
@@ -809,6 +827,9 @@ private fun AwgTransportEditorDialog(
                             put("fec_mode", m)
                             put("fec_param", fecParam.trim())
                             put("fec_timeout", t)
+                            if (ivClean.isNotEmpty()) put("fec_interval", ivClean)
+                            put("fec_mtu", mtu)
+                            put("fec_sock_buf", sbuf)
                             if (sharedKey.isNotBlank()) put("key", sharedKey.trim())
                         }
                         onSave(target, payload)
@@ -880,6 +901,30 @@ private fun AwgTransportEditorDialog(
                         label = { Text("超时 ms") },
                         singleLine = true,
                         modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = fecInterval,
+                        onValueChange = { fecInterval = it.filter { c -> c.isDigit() || c == ':' }.take(6) },
+                        label = { Text("间隔 -i") },
+                        placeholder = { Text("如 5") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = fecMtu,
+                        onValueChange = { fecMtu = it.filter { c -> c.isDigit() }.take(4) },
+                        label = { Text("MTU (0默认)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = fecSockBuf,
+                        onValueChange = { fecSockBuf = it.filter { c -> c.isDigit() }.take(5) },
+                        label = { Text("缓冲 KB") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1.1f)
                     )
                 }
                 OutlinedTextField(
@@ -981,7 +1026,7 @@ fun StyleANodesTab(state: AppStateHolder) {
                             modifier = Modifier.weight(1f),
                             contentPadding = CompactButtonPadding
                         ) {
-                            SingleLineLabel("管理多 VPS")
+                            SingleLineLabel("多 VPS")
                         }
                         OutlinedButton(
                             onClick = {
@@ -995,7 +1040,7 @@ fun StyleANodesTab(state: AppStateHolder) {
                             modifier = Modifier.weight(1f),
                             contentPadding = CompactButtonPadding
                         ) {
-                            SingleLineLabel("切到机场选节点")
+                            SingleLineLabel("切机场节点")
                         }
                     }
                 }
@@ -1235,7 +1280,7 @@ fun StyleAChannelsTab(state: AppStateHolder) {
                 .padding(4.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            listOf("自建 VPS (AWG / Hy2)", "机场订阅与配置").forEachIndexed { idx, title ->
+            listOf("自建 VPS", "机场订阅").forEachIndexed { idx, title ->
                 val sel = subTab == idx
                 Box(
                     modifier = Modifier
@@ -1409,7 +1454,12 @@ fun StyleAChannelsTab(state: AppStateHolder) {
                         MetricKvRow("直连端点", ts.directEndpoint.ifBlank { state.modeStatus.awgEndpoint.ifBlank { "—" } })
                         MetricKvRow("FEC 端点", ts.fecServer.ifBlank { "未设置" })
                         MetricKvRow("FakeTCP 端点", ts.rawServer.ifBlank { "未设置" })
-                        MetricKvRow("FEC 参数", "mode ${ts.fecMode} · -f ${ts.fecParam} · ${ts.fecTimeout}ms")
+                        val fecExtras = buildString {
+                            if (ts.fecInterval.isNotBlank()) append(" · -i ${ts.fecInterval}")
+                            if (ts.fecMtu > 0) append(" · MTU ${ts.fecMtu}")
+                            if (ts.fecSockBuf > 0) append(" · buf ${ts.fecSockBuf}K")
+                        }
+                        MetricKvRow("FEC 参数", "mode ${ts.fecMode} · -f ${ts.fecParam} · ${ts.fecTimeout}ms$fecExtras")
                         Spacer(Modifier.height(10.dp))
                         AwgTransportQuickRow(
                             current = curTrans,
@@ -1836,7 +1886,7 @@ private fun VpsProtocolFormCard(onGenerated: (String) -> Unit) {
             modifier = Modifier.fillMaxWidth(),
             contentPadding = CompactButtonPadding
         ) {
-            SingleLineLabel("填入下方 YAML 编辑器")
+            SingleLineLabel("填入 YAML")
         }
     }
 }
@@ -1982,7 +2032,7 @@ private fun AddAwgProfileDialog(onDismiss: () -> Unit, onSave: (JSONObject) -> U
                                 Toast.makeText(ctx, "已自动解析 ${parsed.size} 项 .conf 参数", Toast.LENGTH_SHORT).show()
                             }
                         }
-                    ) { SingleLineLabel("从剪贴板粘贴 .conf 一键自动解析") }
+                    ) { SingleLineLabel("粘贴 .conf 解析") }
                 }
                 item {
                     Text(
@@ -2083,7 +2133,7 @@ private fun AirportEditorDialog(
 
     val uaPresets = remember {
         listOf(
-            "ClashMeta/1.19.33; mihomo/1.19.33" to "ClashMeta/Mihomo (默认)",
+            "ClashMeta/1.19.33; mihomo/1.19.33" to "Mihomo (默认)",
             "clash-verge/v2.4.5" to "Clash Verge",
             "ClashforWindows/0.20.39" to "Clash for Windows"
         )
@@ -2353,7 +2403,7 @@ fun StyleAToolsTab(state: AppStateHolder) {
                                 Toast.makeText(ctx, "已重置 Session 并清空结果", Toast.LENGTH_SHORT).show()
                             },
                             contentPadding = TightButtonPadding
-                        ) { SingleLineLabel("重置并清空") }
+                        ) { SingleLineLabel("重置清空") }
                     }
                 }
                 if (hasIpLeakOutput) {
@@ -2504,16 +2554,39 @@ fun StyleAToolsTab(state: AppStateHolder) {
                         modifier = Modifier.weight(1f),
                         contentPadding = CompactButtonPadding
                     ) {
-                        SingleLineLabel("OpenClash ACL")
+                        SingleLineLabel("分流 ACL")
                     }
                     OutlinedButton(
                         onClick = { state.openGuardListDialog() },
                         modifier = Modifier.weight(1.2f),
                         contentPadding = CompactButtonPadding
                     ) {
-                        SingleLineLabel("allow_ips 名单 ($allowCnt/$blockCnt)")
+                        SingleLineLabel("守卫名单 ($allowCnt/$blockCnt)")
                     }
                 }
+            }
+        }
+
+        // 5. Biometric-Protected SSH Remote Terminal Entry
+        item {
+            SignalCard(
+                highlightBorder = if (state.sshConnectedHostId != null) p.healthy.copy(alpha = 0.5f) else p.accent.copy(alpha = 0.35f),
+                onClick = { state.openSshScreen() }
+            ) {
+                SectionHeader(
+                    title = "SSH 远程终端（路由器 / VPS）",
+                    subtitle = if (state.sshConnectedHostId != null) {
+                        "已连接：${state.sshConnectedEndpoint}（${state.sshConnectedRoute}）"
+                    } else {
+                        "支持局域网 / 远程 WAN / VPS · 指纹一键登录与命令预览二次认证"
+                    },
+                    trailing = {
+                        StatusPill(
+                            text = if (state.sshConnectedHostId != null) "已连接" else "打开终端",
+                            tone = if (state.sshConnectedHostId != null) p.healthy else p.accent
+                        )
+                    }
+                )
             }
         }
     }
@@ -2562,9 +2635,19 @@ internal fun AclEditorDialog(state: AppStateHolder, onDismiss: () -> Unit) {
                 style = MaterialTheme.typography.labelSmall,
                 color = p.inkMuted
             )
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                FilterChip(selected = mode == "black", onClick = { mode = "black" }, label = { SingleLineLabel("黑名单·直连 (${blackSelected.size})") })
-                FilterChip(selected = mode == "white", onClick = { mode = "white" }, label = { SingleLineLabel("白名单·仅代理 (${whiteSelected.size})") })
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                FilterChip(
+                    selected = mode == "black",
+                    onClick = { mode = "black" },
+                    label = { SingleLineLabel("直连黑名单 (${blackSelected.size})") },
+                    modifier = Modifier.weight(1f)
+                )
+                FilterChip(
+                    selected = mode == "white",
+                    onClick = { mode = "white" },
+                    label = { SingleLineLabel("代理白名单 (${whiteSelected.size})") },
+                    modifier = Modifier.weight(1f)
+                )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(
@@ -2679,9 +2762,19 @@ internal fun GuardListEditorDialog(state: AppStateHolder, onDismiss: () -> Unit)
                 style = MaterialTheme.typography.labelSmall,
                 color = p.inkMuted
             )
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                FilterChip(selected = tab == "allow", onClick = { tab = "allow" }, label = { SingleLineLabel("白名单 allow_ips (${allowIps.size})") })
-                FilterChip(selected = tab == "block", onClick = { tab = "block" }, label = { SingleLineLabel("阻断名单 block_ips (${blockIps.size})") })
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                FilterChip(
+                    selected = tab == "allow",
+                    onClick = { tab = "allow" },
+                    label = { SingleLineLabel("白名单 (${allowIps.size})") },
+                    modifier = Modifier.weight(1f)
+                )
+                FilterChip(
+                    selected = tab == "block",
+                    onClick = { tab = "block" },
+                    label = { SingleLineLabel("阻断名单 (${blockIps.size})") },
+                    modifier = Modifier.weight(1f)
+                )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(

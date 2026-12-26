@@ -1,5 +1,52 @@
 # Changelog
 
+## 3.1.0 — Low-CPU `ucode` OpenWrt telemetry engine, biometric-protected SSH terminal (Router LAN/WAN + VPS) & compact button layout
+
+- **OpenWrt Full Manager CPU & Latency Optimization (`router/oc-fast.uc`, `router/oc-control.cgi`, `router/oc-json.sh`, `router/oc-openwrt.sh`, `AppStateHolder.kt`)**:
+  - Added single-process OpenWrt `ucode` fast-path engine (`router/oc-fast.uc`) for 13 read-only
+    endpoints (`mode_get`, `router_overview`, `router_interfaces`, `router_services`,
+    `router_clients`, `router_wifi`, `router_dns`, `router_routing`, `router_backups`,
+    `router_kernel_get`, `lg_get`, `config_list`, `acl_get`), replacing dozens of shell `fork+exec`
+    calls with native `uci` / `ubus` / `fs` calls and mtime+size caching of `clash -v`, with
+    automatic transparent fallback to POSIX `/bin/sh` when `ucode` is absent.
+  - Added pure-shell query parser and zero-fork `json_str()` / `json_int()` fast-paths in
+    `oc-control.cgi` and `oc-json.sh` (BusyBox `ash` safe), skipped `SECRET` lookup on non-Clash
+    actions, and replaced per-service `/etc/init.d/$svc enabled` forks with `/etc/rc.d/S[0-9][0-9]*`
+    checks.
+  - Deferred Style A channel CGIs during Style B cold starts, relaxed live telemetry polling from
+    4s to 6s (paused while SSH/Profiles screens are open), and deduplicated `mode_get` calls within
+    2.5s on Style B tab refreshes.
+  - End-to-end live OpenWrt HTTP `:8081` measurements showed ~3×–12.5× lower CPU jiffies and
+    ~2.6×–13.6× lower wall-clock latency across Style B views (`router_interfaces` 1010ms → 74ms,
+    `router_services` 679ms → 76ms, `router_kernel_get` 987ms → 84ms, `mode_get` 458ms → 106ms).
+- **Biometric-Protected SSH Remote Terminal (`ssh/SshModels.kt`, `SshVault.kt`, `BiometricAuthHelper.kt`, `SshClientManager.kt`, `ui/screens/SshScreen.kt`)**:
+  - Added direct TCP SSH client powered by `mwiede/jsch` + `bcprov-jdk18on` (full Ed25519, X25519,
+    ECDSA, RSA-SHA2, and ChaCha20-Poly1305 support on Android) supporting both **OpenWrt Routers**
+    (with dual LAN primary + optional WAN remote address and `AUTO_LAN_FIRST` 3.5s LAN→WAN failover,
+    `LAN_ONLY`, or `WAN_ONLY`) and **VPS servers**.
+  - Supports both **Password** and **SSH Private Key** (with optional passphrase), encrypted at rest
+    via Android Keystore AES-256-GCM (`SshVault`, never included in ordinary profile backups), plus
+    strict SHA-256 TOFU host-key verification with loud mismatch warnings.
+  - **Mandatory two-stage biometric protection (`SshExecutionGate` + `BiometricPrompt`)**:
+    1. **One-tap login** requires Android Biometric (`BIOMETRIC_STRONG`) or Device Credential
+       authentication before decrypting credentials and establishing the SSH session.
+    2. **Command execution** first opens an on-screen preview confirmation sheet displaying exact
+       target host, route, high-risk command warnings, and full command text, then requires a fresh
+       single-use biometric verification bound to the exact command before execution.
+  - Accessible from 3 entry points: workspace top bar terminal icon, device profiles screen (works
+    even off-LAN without an active router profile), and quick cards inside OpenWrt System &
+    OpenClash Tools tabs.
+- **Compact Labels & FEC Tuning Controls (`StyleAScreens.kt`, `StyleBScreens.kt`, `SettingsScreen.kt`, `KernelConfigScreen.kt`, `ProfilesScreen.kt`)**:
+  - Shortened verbose filter chips and action buttons (including `白名单 (N)` / `阻断名单 (N)` in
+    `GuardListEditorDialog` and `直连黑名单` / `代理白名单` in `AclEditorDialog`) into single-row
+    equal-weight layouts so labels no longer stack or clip on narrow screens.
+  - Exposed advanced UDPspeeder FEC parameters (`fec_interval`, `fec_mtu`, `fec_sock_buf`) in
+    `AwgTransportEditorDialog` and transport summary card, and bumped companion version to `3.1.0`.
+- **Verification & R1/R2 Gates**:
+  - Expanded Android unit tests to 60/60 (`SshEngineTest` + `RouterApiV2Test`) and isolated R1/R2
+    Android mutants to 8/8 (`M7_SSH_BYPASS_CMD_BIOMETRIC`, `M8_SSH_DROP_WAN_FAILOVER`), plus fixed
+    `app:tint` lint compliance across legacy XML layouts.
+
 ## 3.0.0 — Official v3 release: dual-style Compose UI, 4-way mode manager, Kernel AWG FEC transport, in-app GitHub updater & hardened gates
 
 - **Kernel AWG Transport Acceleration & Stability (`router/awg-router.init`, `router/oc-awg-manager`)**:

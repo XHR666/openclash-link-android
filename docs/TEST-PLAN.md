@@ -211,3 +211,40 @@ Results:
 
 - Direct ADB install & on-device UI touch/animation verification of the `v3.0.0` release APK (no ADB device connected during release packaging).
 - Full router cold-reboot persistence test across power cycle.
+
+## 2026-12-26 — v3.1.0 (Low-CPU `ucode` Engine, Biometric SSH Terminal & Compact UI)
+
+### Automated Unit, Lint, Hygiene & R1/R2 Mutation Verification (Executed)
+
+Commands:
+
+```sh
+python3 scripts/check_hygiene.py
+sh router/test_leakguard.sh
+sh router/test_router_suite.sh
+./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease --no-daemon --max-workers=2
+python3 scripts/test_android_mutations.py
+```
+
+Results:
+
+- Repository hygiene, shell syntax & API contract (`scripts/check_hygiene.py`): **0 violations**; **19 shell scripts `sh -n` PASS**; **API contract `CGI=58, RouterApiClient=54, Combined=55, Missing=[], ConfirmGaps=[]`**.
+- Router LeakGuard v2 offline suite (`router/test_leakguard.sh`): **8/8 PASS** + **2/2 isolated R1/R2 mutations** (`LM1`, `LM2` — `MUTANT-RED-OK`).
+- Router Control/Mode/Transport/Security suite (`router/test_router_suite.sh`): **15/15 PASS** + **13/13 isolated R1/R2 mutations** (`M1`–`M13`, including `fec_interval`/`fec_mtu`/`fec_sock_buf` and `json_int` edge cases — `MUTANT-RED-OK`).
+- Android unit tests (`:app:testDebugUnitTest`): **60/60 PASS** (`0 failures`, `0 errors`) across 10 test suites (including 7 new tests in `SshEngineTest` covering LAN/WAN route planning, SHA-256 TOFU verification, high-risk command guard, single-use biometric proof enforcement, and BouncyCastle Ed25519/X25519 backend initialization).
+- Android Lint & Build: `:app:lintDebug`, `:app:lintVitalRelease`, `:app:assembleDebug`, and signed `:app:assembleRelease` (`versionCode=41`, `versionName="3.1.0"`) all succeeded with 0 lint errors; APK certificate verified with `apksigner verify --print-certs`.
+- Android R1/R2 mutations (`scripts/test_android_mutations.py`): **8/8 `MUTANT-RED-OK`** (`M1`–`M8`, including `M7_SSH_BYPASS_CMD_BIOMETRIC` and `M8_SSH_DROP_WAN_FAILOVER`).
+
+### Live Router HTTP `:8081` Verification (Executed on OpenWrt ARM64 LAN)
+
+- Deployed `oc-fast.uc` and updated companion scripts (`3.1.0`) without disrupting active AWG/FEC tunnel; verified BusyBox `ash` `json_int` edge cases (`0,0,8,-5,0,7`) and confirmed all 24 read-only HTTP `:8081` endpoints returned `ok=true` valid JSON with `companion_version="3.1.0"`.
+- Measured end-to-end HTTP `:8081` CPU & wall-time before (`3.0.0` shell) vs after (`3.1.0` `ucode`):
+  - Dashboard (`mode_get` + `router_overview` + `router_backups`): 130 → 30 busy jiffies (~4.3× less CPU), wall 914ms → 340ms (`mode_get` 458ms → 106ms).
+  - Network (`router_wifi` + `router_clients` + `router_interfaces`): 258 → 72 busy jiffies (~3.6× less CPU), wall 1846ms → 697ms (`router_interfaces` 1010ms → 74ms).
+  - System (`router_services` + `router_logs` + `router_processes`): 145 → 55 busy jiffies (~2.6× less CPU), `router_services` 679ms → 76ms.
+  - Kernel Config (`router_kernel_get`): 137 → 11 busy jiffies (~12.5× less CPU), wall 988ms → 84ms.
+
+### Remaining Unverified Items (Honest Boundary)
+
+- On-device Android BiometricPrompt UI, Android Keystore AES-256-GCM hardware encryption, and live mobile 4G/5G WAN SSH session tests (no physical Android device attached via ADB during packaging).
+- Visual layout inspection on physical narrow-width Android screens beyond Compose compile/lint verification.

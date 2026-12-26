@@ -131,7 +131,14 @@ fun ProfilesScreen(state: AppStateHolder, onBack: (() -> Unit)? = null) {
                     Text("已配对的 OpenWrt / 代理路由器", style = MaterialTheme.typography.bodySmall, color = p.inkMuted)
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { state.openSshScreen() }) {
+                    Icon(
+                        AppIcons.Terminal,
+                        contentDescription = "SSH 终端",
+                        tint = if (state.sshConnectedHostId != null) p.healthy else p.ink
+                    )
+                }
                 IconButton(onClick = { state.showSettingsScreen = true }) {
                     Icon(Icons.Default.Settings, contentDescription = "设置", tint = p.ink)
                 }
@@ -210,7 +217,12 @@ fun ProfilesScreen(state: AppStateHolder, onBack: (() -> Unit)? = null) {
                                 onClick = { importLauncher.launch(arrayOf("application/json", "*/*")) },
                                 modifier = Modifier.weight(1f),
                                 contentPadding = CompactButtonPadding
-                            ) { SingleLineLabel("导入配置备份") }
+                            ) { SingleLineLabel("导入备份") }
+                            OutlinedButton(
+                                onClick = { state.openSshScreen() },
+                                modifier = Modifier.weight(1f),
+                                contentPadding = CompactButtonPadding
+                            ) { SingleLineLabel("SSH 终端") }
                             OutlinedButton(
                                 onClick = {
                                     runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(AppUpdater.DEPLOY_DOC_URL))) }
@@ -237,6 +249,11 @@ fun ProfilesScreen(state: AppStateHolder, onBack: (() -> Unit)? = null) {
                     modifier = Modifier.weight(1f),
                     contentPadding = CompactButtonPadding
                 ) { SingleLineLabel("导出备份") }
+                FilledTonalButton(
+                    onClick = { state.openSshScreen() },
+                    modifier = Modifier.weight(1f),
+                    contentPadding = CompactButtonPadding
+                ) { SingleLineLabel("SSH 终端") }
             }
             LazyColumn(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -463,7 +480,7 @@ private fun ProfileEditorDialog(
                         }
                     }
                 ) {
-                    SingleLineLabel("自动检测当前局域网网关 IP")
+                    SingleLineLabel("自动识别网关 IP")
                 }
 
                 OutlinedTextField(
